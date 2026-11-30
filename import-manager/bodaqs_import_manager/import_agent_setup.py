@@ -19,6 +19,7 @@ import time
 import urllib.error
 import urllib.request
 import webbrowser
+from dataclasses import replace
 from importlib.resources import as_file, files
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -40,6 +41,7 @@ except Exception:  # pragma: no cover - dependency presence is checked in packag
 
 from bodaqs_analysis.import_agent import ImportAgentSupervisor, load_import_source_config
 from bodaqs_analysis.import_agent_logger_wifi import LoggerWifiApiClient
+from bodaqs_analysis.import_agent_usb import UsbLoggerService, enclosing_volume_root
 from bodaqs_analysis.import_agent_logger_wifi_discovery import (
     LoggerWifiDiscoveryResult,
     discover_logger_wifi_sources,
@@ -1047,6 +1049,12 @@ class ImportAgentManagerWindow:
         self.args = args
         self.event_queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
         self.watch_service: Optional[ImportAgentWatchService] = None
+        self._usb_service = UsbLoggerService(Path(args.app_config).expanduser().resolve().parent / "usb_logger_pairings.json")
+        self._usb_scan_running = False
+        self._usb_acquiring = False
+        self._usb_prompt_open = False
+        self._usb_seen_unpaired: set[str] = set()
+        self._usb_issues: set[str] = set()
         self.library_api_service: Optional[LibraryApiServiceProcess] = None
         self.import_now_thread: Optional[threading.Thread] = None
         self.tray_icon: Optional[ImportAgentTrayIcon] = None
@@ -1133,6 +1141,7 @@ class ImportAgentManagerWindow:
         self.root.after(250, self._poll_event_queue)
         self.root.after(400, self._apply_launch_behavior)
         self.root.after(900, self._check_workspace_sync_on_startup)
+        self.root.after(3000, self._poll_usb_loggers)
 
     def _configure_initial_window_geometry(self) -> None:
         screen_width = max(800, int(self.root.winfo_screenwidth()))
@@ -4805,6 +4814,10 @@ class ImportAgentManagerWindow:
             menu.add_command(label="Check Logger", command=self._check_selected_logger)
             menu.add_command(label="Request Upload Mode", command=self._request_selected_upload_mode)
             menu.add_command(label="Open Logger Web UI", command=self._open_selected_logger_web_ui)
+        elif source.source_type == SOURCE_TYPE_FILESYSTEM_ARCHIVE:
+            menu.add_separator()
+            menu.add_command(label="Import from mounted card...", command=self._import_from_mounted_card)
+            menu.add_command(label="Discover / pair USB loggers...", command=lambda: self._scan_usb_loggers(force=True))
         menu.add_separator()
         menu.add_command(label="Validate", command=self._validate_sources)
         menu.add_command(label="Rename source", command=self._rename_selected_source)
@@ -5552,6 +5565,9 @@ class ImportAgentManagerWindow:
         return self.root.state() != "withdrawn"
 
     def _guard_watch_inactive(self, *, action_label: str, parent: Optional[tk.Misc] = None) -> bool:
+        if getattr(self, "_usb_acquiring", False):
+            messagebox.showinfo(_APP_DISPLAY_NAME, "Wait for the current USB acquisition to finish.", parent=parent or self.root)
+            return False
         if self._watch_running():
             messagebox.showinfo(
                 _APP_DISPLAY_NAME,
@@ -6062,6 +6078,126 @@ class ImportAgentManagerWindow:
             for item in result.get("warnings", []):
                 self._append_log(f"  warning: {item}")
 
+    def _poll_usb_loggers(self) -> None:
+        self._scan_usb_loggers()
+        self.root.after(5000, self._poll_usb_loggers)
+
+    def _scan_usb_loggers(self, *, force: bool = False) -> None:
+        if self._usb_scan_running or self._usb_prompt_open or self._import_now_running():
+            if force:
+                self._set_manager_status("USB discovery is busy. Wait for the current operation, then try again.")
+            return
+        if force:
+            self._set_manager_status("Looking for mounted USB loggers...")
+        self._usb_scan_running = True
+        supervisor = self.watch_service.supervisor if self._watch_running() else None
+        self._usb_acquiring = supervisor is not None
+
+        def worker() -> None:
+            try:
+                result = self._usb_service.scan(supervisor=supervisor)
+            except Exception as exc:
+                result = {"devices": [], "unpaired": [], "acquisitions": {}, "issues": [str(exc)]}
+            self.event_queue.put({"kind": "usb_loggers", "result": result, "force": force})
+
+        threading.Thread(target=worker, name="ImportAgentUsbDiscovery", daemon=True).start()
+
+    def _handle_usb_loggers(self, result: Mapping[str, Any], *, force: bool = False) -> None:
+        self._usb_scan_running = False
+        self._usb_acquiring = False
+        connected = {device.device_id for device in result["devices"]}
+        self._usb_seen_unpaired.intersection_update(connected)
+        issues = set(result["issues"])
+        for issue in issues - self._usb_issues:
+            self._append_log(f"USB logger: {issue}")
+            self._set_manager_status(f"USB logger: {issue}")
+        self._usb_issues = issues
+        for identity, acquisition in result["acquisitions"].items():
+            self._append_log(f"USB {identity}: copied={len(acquisition['copied'])}, "
+                             f"deferred={len(acquisition['deferred'])}, errors={len(acquisition['errors'])}; originals kept.")
+            for error in acquisition["errors"]:
+                self._append_log(f"  {error['file']}: {error['error']}")
+        candidates = result["devices"] if force else result["unpaired"]
+        if force and not candidates:
+            messagebox.showinfo("Pair USB logger", "No USB logger found. Enable UPLOAD mode and wait for its drive to mount."
+                                + ("\n\n" + "\n".join(sorted(issues)) if issues else ""), parent=self.root)
+        if not force and self.root.grab_current() is not None:
+            return  # Offer pairing after the existing modal interaction ends.
+        for device in candidates:
+            if not force and device.device_id in self._usb_seen_unpaired:
+                continue
+            self._usb_seen_unpaired.add(device.device_id)
+            if not self.controller.has_config():
+                self._set_manager_status(f"USB logger {device.display_name} detected. Create a local source to pair it.")
+                continue
+            try:
+                config = self.controller.require_config()
+                local_config = replace(config, sources=tuple(
+                    source for source in config.sources
+                    if source.enabled and source.source_type == SOURCE_TYPE_FILESYSTEM_ARCHIVE))
+                sources = load_managed_import_source_configs(local_config, enabled_only=True)
+            except Exception as exc:
+                self._set_manager_status(f"USB pairing failed: {exc}")
+                if force:
+                    messagebox.showerror("Pair USB logger", str(exc), parent=self.root)
+                continue
+            if not sources:
+                self._set_manager_status("Create or enable a local archive source, then choose Discover / pair USB loggers.")
+                if force:
+                    messagebox.showinfo("Pair USB logger", "Create or enable a local archive source, then try pairing again.", parent=self.root)
+                continue
+            choices = "\n".join(f"{i}. {source.description or source.source_id} → {source.library_id or source.artifacts_dir.name}"
+                                for i, source in enumerate(sources, 1))
+            self._usb_prompt_open = True
+            try:
+                self._show_window()
+                selected = simpledialog.askinteger(
+                    "Pair USB logger",
+                    f"{device.display_name} ({device.device_id[-6:]})\n\n"
+                    f"Choose the source whose bike, profile, and library should be used:\n{choices}\n\n"
+                    "Original recordings will be kept. Automatic copying follows the watcher.",
+                    minvalue=1, maxvalue=len(sources), parent=self.root,
+                )
+                if selected is not None:
+                    self._usb_service.pair(device, sources[selected - 1])
+                    self._set_manager_status(f"Paired {device.display_name}; start the watcher for automatic import.")
+            except Exception as exc:
+                self._set_manager_status(f"USB pairing failed: {exc}")
+                if force:
+                    messagebox.showerror("Pair USB logger", str(exc), parent=self.root)
+            finally:
+                self._usb_prompt_open = False
+
+    def _import_from_mounted_card(self) -> None:
+        if not self._guard_watch_inactive(action_label="Import from mounted card"):
+            return
+        if not self._guard_import_now_inactive(action_label="Import from mounted card"):
+            return
+        try:
+            source = self._selected_source_config()
+            if source.source_type != SOURCE_TYPE_FILESYSTEM_ARCHIVE:
+                raise ValueError("Select a local archive source with the desired bike, profile, and target library.")
+            folder = filedialog.askdirectory(
+                parent=self.root,
+                title="Select card recording folder (originals will be kept)",
+            )
+            if not folder:
+                return
+            supervisor = ImportAgentSupervisor([source])
+        except Exception as exc:
+            messagebox.showerror(_APP_DISPLAY_NAME, str(exc), parent=self.root)
+            return
+        self.import_now_thread = threading.Thread(
+            target=self._run_import_now_worker,
+            args=(supervisor, None, (source.source_id, Path(folder))),
+            name="ImportAgentMountedCard",
+            daemon=True,
+        )
+        self.import_now_thread.start()
+        self._set_manager_status("Copying card recordings locally; originals will be kept.")
+        self._refresh_watch_toggle_button()
+        self._refresh_tray()
+
     def _import_now(self) -> None:
         if not self._guard_watch_inactive(action_label="Import Now"):
             return
@@ -6105,12 +6241,20 @@ class ImportAgentManagerWindow:
         self,
         supervisor: ImportAgentSupervisor,
         run_description_override: Optional[str],
+        mounted_folder: Optional[tuple[str, Path]] = None,
     ) -> None:
         try:
+            acquisition = None
+            if mounted_folder is not None:
+                source_id, folder = mounted_folder
+                acquisition = supervisor.get_state(source_id).runner.acquire_folder(
+                    folder, volume_root=enclosing_volume_root(folder))
             report = supervisor.scan_all_once(
                 progress_callback=self._queue_import_now_progress,
                 run_description_override=run_description_override,
             )
+            if acquisition is not None:
+                report["mounted_folder_acquisition"] = acquisition
             self.event_queue.put(
                 {
                     "kind": "import_now_complete",
@@ -6135,6 +6279,18 @@ class ImportAgentManagerWindow:
             f"seen={totals.get('seen', 0)} imported={totals.get('imported', 0)} "
             f"deferred={totals.get('deferred_unsettled', 0)} failed={totals.get('failed', 0)}"
         )
+        acquisition = report.get("mounted_folder_acquisition")
+        if acquisition is not None:
+            note = (
+                f"Card copy: copied={len(acquisition['copied'])} "
+                f"deferred={len(acquisition['deferred'])} errors={len(acquisition['errors'])}. "
+                "Originals kept. Retry deferred or failed copies after transfers finish."
+            )
+            self._append_log(note)
+            if acquisition["errors"] or acquisition["deferred"]:
+                self._set_manager_status(note)
+            for error in acquisition["errors"]:
+                self._append_log(f"  {error['file']}: {error['error']}")
         for source_report in report.get("sources", []):
             self._update_source_status_from_report(source_report)
             source_totals = _aggregate_reports([source_report])
@@ -6369,6 +6525,8 @@ class ImportAgentManagerWindow:
                         progress,
                         origin=str(item.get("origin") or ""),
                     )
+            elif kind == "usb_loggers":
+                self._handle_usb_loggers(item["result"], force=bool(item.get("force")))
             elif kind == "import_now_complete":
                 report = item.get("report", {})
                 snapshot = item.get("snapshot", {})

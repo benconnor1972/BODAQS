@@ -2,6 +2,7 @@ import binascii
 import json
 import math
 import os
+import queue
 import re
 import shutil
 import stat
@@ -1357,6 +1358,343 @@ def test_run_sources_once_imports_archive_and_moves_it_to_done(tmp_path):
     assert manifest["source"]["archive_csv_member"] == "session_001.CSV"
     assert manifest["source"]["archive_log_metadata_member"] == "session_001.json"
     assert manifest["source"]["import_source_id"] == "source_a"
+
+
+def test_mounted_folder_acquisition_imports_local_copy_and_retains_original(tmp_path):
+    artifacts = tmp_path / "library"
+    workspace = _prepare_source(tmp_path, "usb", artifacts)
+    volume = tmp_path / "mounted_card"
+    volume.mkdir()
+    original = _write_session_archive(volume, stem="usb_session")
+    _set_old_mtime(original)
+    original_bytes = original.read_bytes()
+    runner = ImportSourceRunner(load_import_source_config(workspace))
+
+    acquired = runner.acquire_folder(volume)
+    assert len(acquired["copied"]) == 1
+    assert original.read_bytes() == original_bytes
+    report = runner.scan_once()
+    assert len(report["imported"]) == 1
+    assert not report["failed"]
+    assert original.read_bytes() == original_bytes
+    assert list((workspace / "done").glob("*.zip"))
+
+    runner.acquire_folder(volume)
+    repeated = runner.scan_once()
+    assert not repeated["imported"]
+    assert len(repeated["skipped_succeeded"]) == 1
+
+
+def test_mounted_folder_failure_leaves_no_importable_partial_and_can_retry(tmp_path, monkeypatch):
+    source = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    card = tmp_path / "card"
+    card.mkdir()
+    recording = _write_session_archive(card, stem="retry")
+    _set_old_mtime(recording)
+    original_bytes = recording.read_bytes()
+    runner = ImportSourceRunner(load_import_source_config(source))
+
+    with monkeypatch.context() as context:
+        context.setattr(os, "fsync", lambda _: (_ for _ in ()).throw(OSError("disk full")))
+        result = runner.acquire_folder(card)
+    assert result["errors"]
+    assert not list((source / "inbox").iterdir())
+    assert not runner.scan_once()["imported"]
+    assert recording.read_bytes() == original_bytes
+    assert runner.acquire_folder(card)["copied"]
+    assert len(runner.scan_once()["imported"]) == 1
+
+
+def test_mounted_folder_rejects_runtime_directories_on_card(tmp_path):
+    source = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    runner = ImportSourceRunner(load_import_source_config(source))
+    with pytest.raises(ValueError, match="outside"):
+        runner.acquire_folder(tmp_path)
+
+
+def test_mounted_folder_defers_recent_files_and_imports_bdq(tmp_path):
+    source = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    card = tmp_path / "card"
+    card.mkdir()
+    recording = _write_bdq_input(card, stem="bdq_usb")
+    runner = ImportSourceRunner(load_import_source_config(source))
+    assert runner.acquire_folder(card)["deferred"] == [recording.name]
+    assert not runner.scan_once()["imported"]
+    _set_old_mtime(recording)
+    runner.acquire_folder(card)
+    assert len(runner.scan_once()["imported"]) == 1
+    assert recording.exists()
+
+
+def test_mounted_folder_manager_worker_acquires_and_imports_selected_source(tmp_path, monkeypatch):
+    workspace = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    card = tmp_path / "card"
+    card.mkdir()
+    monkeypatch.setattr("bodaqs_analysis.import_agent_usb.mounted_volume_roots", lambda: [card])
+    original = _write_session_archive(card, stem="manager_usb")
+    _set_old_mtime(original)
+    supervisor = ImportAgentSupervisor([load_import_source_config(workspace)])
+    window = object.__new__(import_agent_setup_module.ImportAgentManagerWindow)
+    window.event_queue = queue.Queue()
+
+    window._run_import_now_worker(supervisor, None, ("usb", card))
+
+    events = []
+    while not window.event_queue.empty():
+        events.append(window.event_queue.get_nowait())
+    completed = next(event for event in events if event["kind"] == "import_now_complete")
+    assert completed["report"]["totals"]["imported"] == 1
+    assert len(completed["report"]["mounted_folder_acquisition"]["copied"]) == 1
+    assert events[-1]["kind"] == "import_now_finished"
+    assert original.exists()
+
+
+def test_mounted_folder_scan_limit_does_not_starve_later_recordings(tmp_path):
+    workspace = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    config_path = workspace / "import_source.json"
+    config = json.loads(config_path.read_text(encoding="utf-8"))
+    config["max_archives_per_scan"] = 1
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    card = tmp_path / "card"
+    card.mkdir()
+    first = _write_session_archive(card, stem="first")
+    second = _write_bdq_input(card, stem="second")
+    for recording in (first, second):
+        _set_old_mtime(recording)
+    runner = ImportSourceRunner(load_import_source_config(workspace))
+    imported = []
+    for _ in range(2):
+        runner.acquire_folder(card)
+        imported.extend(runner.scan_once()["imported"])
+    assert len(imported) == 2
+    assert first.exists() and second.exists()
+
+
+@pytest.mark.parametrize("missing_type", [SOURCE_TYPE_LOGGER_WIFI, SOURCE_TYPE_FILESYSTEM_ARCHIVE])
+def test_usb_pairing_handles_missing_source_config(tmp_path, monkeypatch, missing_type):
+    from types import SimpleNamespace
+    from bodaqs_analysis.import_agent_usb import UsbLogger
+
+    workspace = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    config = provisioning_module.ImportAgentAppConfig(
+        sources_root=tmp_path, libraries_root=tmp_path,
+        libraries=(ImportAgentLibraryConfig("library", "Library", tmp_path / "library"),),
+        sources=(
+            ImportAgentManagedSourceConfig("missing", "Missing source", tmp_path / "missing", "library", missing_type),
+            ImportAgentManagedSourceConfig("usb", "USB", workspace, "library"),
+        ),
+    )
+    window = object.__new__(import_agent_setup_module.ImportAgentManagerWindow)
+    window.controller = SimpleNamespace(has_config=lambda: True, require_config=lambda: config)
+    window.root = SimpleNamespace(grab_current=lambda: None)
+    window._usb_seen_unpaired = set()
+    window._usb_issues = set()
+    window._show_window = lambda: None
+    window._append_log = lambda message: None
+    window._set_manager_status = lambda message: None
+    paired = []
+    errors = []
+    window._usb_service = SimpleNamespace(pair=lambda device, source: paired.append(source.source_id))
+    monkeypatch.setattr(import_agent_setup_module.simpledialog, "askinteger", lambda *a, **kw: 1)
+    monkeypatch.setattr(import_agent_setup_module.messagebox, "showerror", lambda title, message, **kw: errors.append(message))
+    device = UsbLogger("device", "logger", "Logger", tmp_path / "card", tmp_path / "card")
+
+    window._handle_usb_loggers({"devices": [device], "unpaired": [device], "issues": [], "acquisitions": {}}, force=True)
+
+    if missing_type == SOURCE_TYPE_LOGGER_WIFI:
+        assert paired == ["usb"]
+        assert not errors
+    else:
+        assert not paired
+        assert len(errors) == 1
+        assert "Import source config not found" in errors[0]
+    assert not window._usb_scan_running
+
+
+def test_usb_logger_discovery_pairs_and_imports_without_consuming_card(tmp_path):
+    from bodaqs_analysis.import_agent_usb import UsbLoggerService
+
+    workspace = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    card = tmp_path / "volume"
+    card.mkdir()
+    (card / ".bodaqs-logger.json").write_text(json.dumps({
+        "schema": "bodaqs.logger.usb", "version": 1,
+        "device_id": "esp32s3-1cdbd4bc5e2c", "logger_id": "Bike_logger",
+        "display_name": "Bike logger", "recordings_path": ".",
+    }), encoding="utf-8")
+    original = _write_session_archive(card, stem="usb_discovered")
+    _set_old_mtime(original)
+    supervisor = ImportAgentSupervisor([load_import_source_config(workspace)])
+    service = UsbLoggerService(tmp_path / "pairings.json")
+    first = service.scan(roots=[card])
+    assert len(first["devices"]) == 1
+    service.pair(first["devices"][0], supervisor.get_state("usb").runner.source)
+    service.scan(roots=[card], supervisor=supervisor)
+    assert supervisor.scan_all_once()["totals"]["imported"] == 1
+    assert original.exists()
+    assert not service.scan(roots=[card], supervisor=supervisor)["acquisitions"]
+
+
+def test_usb_pairing_survives_mount_path_and_logger_name_changes(tmp_path):
+    from bodaqs_analysis.import_agent_usb import UsbLoggerService
+
+    workspace = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    first, second = tmp_path / "old_drive", tmp_path / "new_drive"
+    first.mkdir()
+    second.mkdir()
+    marker = {"schema": "bodaqs.logger.usb", "version": 1,
+              "device_id": "esp32s3-010203040506", "logger_id": "old",
+              "display_name": "Old name", "recordings_path": "."}
+    (first / ".bodaqs-logger.json").write_text(json.dumps(marker))
+    service = UsbLoggerService(tmp_path / "pairings.json")
+    source = load_import_source_config(workspace)
+    service.pair(service.scan(roots=[first])["devices"][0], source)
+    marker.update(logger_id="new", display_name="New name")
+    (second / ".bodaqs-logger.json").write_text(json.dumps(marker))
+    recording = _write_bdq_input(second, stem="new_mount")
+    _set_old_mtime(recording)
+    supervisor = ImportAgentSupervisor([source])
+    reopened = UsbLoggerService(tmp_path / "pairings.json")
+    result = reopened.scan(roots=[second], supervisor=supervisor)
+    assert result["devices"][0].display_name == "New name"
+    assert not result["unpaired"]
+    assert supervisor.scan_all_once()["totals"]["imported"] == 1
+
+
+@pytest.mark.parametrize("field,value", [
+    ("recordings_path", "../outside"), ("recordings_path", "/outside"),
+    ("recordings_path", "C:\\outside"), ("version", True),
+    ("device_id", "a-name-that-can-change"), ("display_name", "bad\x00name"),
+])
+def test_usb_discovery_rejects_unsafe_or_invalid_markers(tmp_path, field, value):
+    from bodaqs_analysis.import_agent_usb import UsbLoggerService
+
+    card = tmp_path / "card"
+    card.mkdir()
+    marker = {"schema": "bodaqs.logger.usb", "version": 1,
+              "device_id": "esp32s3-010203040506", "logger_id": "logger",
+              "display_name": "Logger", "recordings_path": "."}
+    marker[field] = value
+    (card / ".bodaqs-logger.json").write_text(json.dumps(marker))
+    result = UsbLoggerService(tmp_path / "pairings.json").scan(roots=[card])
+    assert not result["devices"]
+    assert result["issues"]
+    assert not result["acquisitions"]
+
+
+def test_usb_duplicate_identities_are_not_assigned_to_a_destination(tmp_path):
+    from bodaqs_analysis.import_agent_usb import UsbLoggerService
+
+    roots = [tmp_path / "one", tmp_path / "two"]
+    for card in roots:
+        card.mkdir()
+        (card / ".bodaqs-logger.json").write_text(json.dumps({
+            "schema": "bodaqs.logger.usb", "version": 1,
+            "device_id": "esp32s3-010203040506", "logger_id": "logger",
+            "display_name": "Logger", "recordings_path": ".",
+        }))
+    result = UsbLoggerService(tmp_path / "pairings.json").scan(roots=roots)
+    assert not result["devices"] and not result["acquisitions"]
+    assert "Ambiguous" in result["issues"][0]
+
+
+def test_usb_pairing_respects_stopped_watcher_and_paused_source(tmp_path):
+    from bodaqs_analysis.import_agent_usb import UsbLoggerService
+
+    workspace = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    card = tmp_path / "card"
+    card.mkdir()
+    (card / ".bodaqs-logger.json").write_text(json.dumps({
+        "schema": "bodaqs.logger.usb", "version": 1,
+        "device_id": "esp32s3-010203040506", "logger_id": "logger",
+        "display_name": "Logger", "recordings_path": ".",
+    }))
+    recording = _write_session_archive(card, stem="paused")
+    _set_old_mtime(recording)
+    supervisor = ImportAgentSupervisor([load_import_source_config(workspace)])
+    service = UsbLoggerService(tmp_path / "pairings.json")
+    service.pair(service.scan(roots=[card])["devices"][0], supervisor.get_state("usb").runner.source)
+    assert not service.scan(roots=[card])["acquisitions"]
+    supervisor.pause_source("usb")
+    assert not service.scan(roots=[card], supervisor=supervisor)["acquisitions"]
+    assert not list((workspace / "inbox").iterdir())
+    supervisor.resume_source("usb")
+    assert service.scan(roots=[card], supervisor=supervisor)["acquisitions"]
+    assert supervisor.scan_all_once()["totals"]["imported"] == 1
+
+
+def test_usb_acquisition_and_watcher_serialize_library_access(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    workspace = _prepare_source(tmp_path, "usb", tmp_path / "library")
+    card = tmp_path / "card"
+    card.mkdir()
+    original = _write_session_archive(card, stem="concurrent")
+    _set_old_mtime(original)
+    config = load_import_source_config(workspace)
+    acquiring, watcher = ImportSourceRunner(config), ImportSourceRunner(config)
+    copying, release = Event(), Event()
+    fsync = os.fsync
+
+    def paused_write(fd):
+        copying.set()
+        assert release.wait(5)
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", paused_write)
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        copy_future = workers.submit(acquiring.acquire_folder, card)
+        assert copying.wait(3)
+        scan_future = workers.submit(watcher.scan_once)
+        time.sleep(0.1)
+        release.set()
+        assert copy_future.result()["copied"]
+        report = scan_future.result()
+    assert len(report["imported"]) == 1
+
+
+def test_usb_recording_subfolder_rejects_workspace_elsewhere_on_same_card(tmp_path):
+    from bodaqs_analysis.import_agent_usb import UsbLoggerService
+
+    card = tmp_path / "card"
+    recordings = card / "recordings"
+    recordings.mkdir(parents=True)
+    workspace = _prepare_source(card, "usb", tmp_path / "library")
+    original = _write_session_archive(recordings, stem="same_card")
+    _set_old_mtime(original)
+    (card / ".bodaqs-logger.json").write_text(json.dumps({
+        "schema": "bodaqs.logger.usb", "version": 1,
+        "device_id": "esp32s3-010203040506", "logger_id": "logger",
+        "display_name": "Logger", "recordings_path": "recordings",
+    }))
+    supervisor = ImportAgentSupervisor([load_import_source_config(workspace)])
+    service = UsbLoggerService(tmp_path / "pairings.json")
+    source = supervisor.get_state("usb").runner.source
+    with pytest.raises(ValueError, match="outside the selected card volume"):
+        service.pair(service.scan(roots=[card])["devices"][0], source)
+    # A pre-existing pairing is also rejected at acquisition time.
+    service.path.write_text(json.dumps({"schema": "bodaqs.usb_pairings", "version": 1,
+                                       "sources": {"esp32s3-010203040506": str(source.config_path)}}))
+    result = service.scan(roots=[card], supervisor=supervisor)
+    assert result["issues"]
+    assert not result["acquisitions"]
+    assert not list((workspace / "inbox").iterdir())
+    assert original.exists()
+
+
+def test_manual_card_subfolder_uses_closest_mounted_volume_boundary(tmp_path):
+    from bodaqs_analysis.import_agent_usb import enclosing_volume_root
+
+    card = tmp_path / "card"
+    recordings = card / "recordings"
+    recordings.mkdir(parents=True)
+    workspace = _prepare_source(card, "usb", tmp_path / "library")
+    runner = ImportSourceRunner(load_import_source_config(workspace))
+    boundary = enclosing_volume_root(recordings, roots=[tmp_path, card])
+    assert boundary == card
+    with pytest.raises(ValueError, match="outside the selected card volume"):
+        runner.acquire_folder(recordings, volume_root=boundary)
 
 
 def test_processed_archive_retention_uses_processed_time_and_sweeps_existing_files(tmp_path):

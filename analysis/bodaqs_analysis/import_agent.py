@@ -451,12 +451,26 @@ class ImportAgentLock:
     Best-effort single-writer lock per artifact library.
     """
 
+    _threads_guard = RLock()
+    _thread_locks: dict[str, Any] = {}
+
     def __init__(self, path: Path, *, stale_after_s: float = 12 * 60 * 60) -> None:
         self.path = path
         self.stale_after_s = float(stale_after_s)
         self._held = False
+        key = os.path.normcase(str(path.resolve()))
+        with self._threads_guard:
+            self._thread_lock = self._thread_locks.setdefault(key, RLock())
 
     def acquire(self) -> None:
+        self._thread_lock.acquire()
+        try:
+            self._acquire_file()
+        except BaseException:
+            self._thread_lock.release()
+            raise
+
+    def _acquire_file(self) -> None:
         _ensure_dir(self.path.parent)
         payload = {
             "schema": "bodaqs.import_agent.lock",
@@ -504,6 +518,7 @@ class ImportAgentLock:
                 self.path.unlink()
         finally:
             self._held = False
+            self._thread_lock.release()
 
     def __enter__(self) -> "ImportAgentLock":
         self.acquire()
@@ -676,6 +691,14 @@ class ImportSourceConfig:
     logger_wifi: Optional[LoggerWifiSourceConfig] = None
     session_note: ImportSourceSessionNoteConfig = field(default_factory=ImportSourceSessionNoteConfig)
     naming: ImportSourceNamingConfig = field(default_factory=ImportSourceNamingConfig)
+
+    def require_local_paths_outside(self, card_root: Path) -> None:
+        for local in (
+            self.config_path, self.source_root, self.artifacts_dir, self.fit_dir,
+            self.inbox_dir, self.staging_dir, self.done_dir, self.failed_dir,
+        ):
+            if local.resolve().is_relative_to(card_root):
+                raise ValueError("Import workspace and library must be outside the selected card volume")
 
     def __post_init__(self) -> None:
         if not self.source_id.strip():
@@ -893,6 +916,26 @@ def load_import_source_config(path_or_dir: str | Path) -> ImportSourceConfig:
 
 
 class ImportSourceRunner:
+    def acquire_folder(self, folder: str | Path, *, volume_root: str | Path | None = None) -> Dict[str, Any]:
+        """Acquire card recordings for this source without consuming originals."""
+        from .import_agent_mounted_folder import acquire_mounted_folder
+
+        if self.source.source_type != SOURCE_TYPE_FILESYSTEM_ARCHIVE:
+            raise ValueError("Choose a local archive source for mounted-folder import")
+        selected = Path(folder).expanduser().resolve()
+        boundary = Path(volume_root).expanduser().resolve() if volume_root is not None else selected
+        if not selected.is_relative_to(boundary):
+            raise ValueError("Recording folder must be inside the selected card volume")
+        self.source.require_local_paths_outside(boundary)
+        for local in (self.state.path, self.lock.path):
+            if local.resolve().is_relative_to(boundary):
+                raise ValueError("Import workspace and library must be outside the selected card volume")
+        with self.lock:
+            return acquire_mounted_folder(
+                selected, self.source.inbox_dir,
+                settle_time_s=self.source.settle_time_s,
+            )
+
     def __init__(
         self,
         source: ImportSourceConfig,
