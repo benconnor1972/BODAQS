@@ -1,8 +1,8 @@
 # Library export settings
 
 Status: first-release scope agreed, including the user-approved BYB baseline
-removal exception on 2026-12-01. All three exporters are implemented; release
-review, regression and installer verification are in progress.
+removal exception on 2026-12-01. All three exporters are implemented and reviewed;
+Desktop 0.6.5-dev verification is recorded in [the release checks](library-export-verification.md).
 Started: 2026-11-30 (Australia/Perth).
 Code baseline: `238af348b5a0c4bf06d5aa37f6dcceee77203067`.
 
@@ -106,7 +106,11 @@ Relevant sources:
   **Export settings...** opens a native dialog with labeled controls and
   **Save / Cancel**.
 
-## Design tree and current frontier
+## Design tree and original frontier
+
+This records the interview frontier before the compatibility investigation.
+The approved relative-baseline release policy and completed application checks
+below resolve the BYB branches for the first release.
 
 Q1-Q24 are settled, including the clarification that the simple results view
 belongs inside Import Manager. That settles those decisions, not every branch

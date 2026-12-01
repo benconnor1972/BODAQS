@@ -1,6 +1,7 @@
 # Library export ticket proposal
 
-Status: implementation in progress; no GitHub issues have been published.
+Status: implementation complete, including the approved relative-baseline BYB
+policy and Desktop 0.6.5-dev verification; no GitHub issues have been published.
 Prepared: 2026-12-01 (Australia/Perth).
 Code baseline: `238af348b5a0c4bf06d5aa37f6dcceee77203067`.
 Target tracker: GitHub Issues in `benconnor1972/BODAQS`.

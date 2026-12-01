@@ -93,7 +93,14 @@ def _altitude(session: Mapping, frame: pd.DataFrame, summary: Mapping) -> np.nda
     latitude_name = (fields.latitude if source_id == 'primary' else f'{source_id}.{fields.latitude}') if fields else None
     column = fields.altitude if fields is not None and latitude_name == summary.get('lat_col') else None
     if column is None and fields is None and source_id == 'primary':
-        column = next((c for c in ('altitude_m', 'gps_altitude_dom_world [m]', 'gps_fit_altitude_dom_world [m]') if c in source), None)
+        latitude_name = str(summary.get('lat_col') or '')
+        if latitude_name.startswith('gps_fit_'):
+            candidates = ('gps_fit_enhanced_altitude_dom_world [m]', 'gps_fit_altitude_dom_world [m]')
+        elif latitude_name.startswith('gps_'):
+            candidates = ('gps_enhanced_altitude_dom_world [m]', 'gps_altitude_dom_world [m]')
+        else:
+            candidates = ('altitude_m',)
+        column = next((c for c in candidates if c in source), None)
     if column is None:
         return np.full(len(frame), np.nan)
     if source_id == 'primary':

@@ -1,4 +1,8 @@
-# Library export verification checkpoint
+# Library export verification
+
+Current release: **BODAQS Desktop 0.6.5-dev**, with automated syn, BYB and CSV
+exports. The user approved BYB baseline removal on 2026-12-01; the earlier
+preview gate below is historical. See the complete release checks at the end.
 
 Date: 2026-12-01 (Australia/Perth). Baseline: `238af348`.
 This verifies the implemented syn/CSV slice. Production BYB generation and
@@ -66,3 +70,52 @@ captures are under ignored `import-manager/build/export-ui-evidence/`.
 This is a frozen Import Manager preview, **not a new complete desktop installer**.
 It does not close ticket08: validated production BYB output and the remaining
 complete desktop/package checks are still required.
+
+## Complete three-format release — 2026-12-01
+
+The approved BYB policy and [target-application evidence](byb-export-compatibility.md)
+supersede the preview limitation. BYB is enabled through the normal library
+Export settings dialog. Every file removes its minimum displacement; absolute
+sag/offsets are not preserved and the receiver may apply additional zeroing.
+
+- Full final `analysis/tests` regression: **662 passed, 1 skipped**, nine existing
+  dependency/deprecation warnings. Both independent review axes are resolved.
+- The final frozen Import Manager processed a native BDQ with all three export
+  types enabled: syn, BYB and CSV succeeded and files were Available. An enabled
+  unsupported test format failed independently while analysis still succeeded.
+- A second frozen import used a readable BDQ and invalid bike profile. Analysis
+  failed; raw CSV succeeded and remained Available; syn/BYB were Skipped. No
+  canonical session survived failed-analysis cleanup.
+- A newly provisioned isolated library began without enabled exports. In the
+  frozen GUI, right-click Export settings enabled all three formats, changed
+  BYB's inactive-period option, saved and reopened correctly. A subsequent
+  unsaved change was cancelled with Escape and the persisted enablement stayed
+  intact. Watcher and Workbench remained stopped.
+- The frozen library Details dialog opened Export results. The table displayed
+  all three successful formats plus the independent export failure, separated
+  analysis status from file availability, and showed BYB's baseline/placeholder
+  warnings. Closing returned to the owning Details dialog. Source-level actual
+  Tk tests additionally cover filters, copy details and malformed/history data.
+- Native layouts were inspected at the current Windows display scale. Extensive
+  manual keyboard/accessibility checks, other display scales and other platforms
+  have not been verified. Existing source tests cover the shared legacy,
+  incomplete, missing-file, deduplication and settings-snapshot behavior.
+- Frozen module code equality confirms the packaged BYB writer, lifecycle and
+  dialogs match final sources, including the GPS altitude correction. This is
+  supporting evidence alongside the functional checks, not an interoperability
+  substitute.
+- The existing build script's required packaged signed-IMU/multistream BDQ and
+  staged Workbench layout smoke checks pass. The Workbench web application was
+  freshly built; its existing large-chunk advisory remains.
+
+Components: Import Manager **0.1.17-dev**, Library Service **0.3.3-dev**,
+Workbench **0.3.2-dev**. Windows PyInstaller bundles are staged by the existing
+build script and packaged with Inno Setup. The development installer is unsigned;
+installation onto the user's system has not been performed.
+
+Installer: `import-manager/dist/installer/windows/bodaqs-desktop-setup-0.6.5-dev.exe`.
+Its adjacent `.exe.sha256` and `.exe.build-manifest.json` record the checksum,
+component versions, source revision and verification. Machine-readable source
+reports, test/build logs, generated fixtures and GUI screenshots are under
+ignored `import-manager/build/byb-release/`. Original user recordings and
+libraries were not modified.

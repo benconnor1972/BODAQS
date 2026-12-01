@@ -103,3 +103,25 @@ def test_native_import_generates_all_three_export_types(tmp_path):
     assert run_sources_once([source])['totals']['imported'] == 1
     assert {r['format']: r['status'] for r in read_export_results(root)} == {
         'data_syn_bike': 'succeeded', 'byb': 'succeeded', 'csv': 'succeeded'}
+
+
+@pytest.mark.parametrize('fit_altitude_available', [True, False])
+def test_legacy_fit_gps_does_not_pick_altitude_from_logger_source(tmp_path, fit_altitude_available):
+    session = {'df': pd.DataFrame({'time_s': [0., .002, .004],
+        'front_wheel_disp_dom_wheel [mm]': [0., 10., 20.],
+        'gps_fit_position_latitude_dom_world [deg]': [-31.95] * 3,
+        'gps_fit_position_longitude_dom_world [deg]': [115.86] * 3,
+        'gps_fit_speed_dom_world [m/s]': [10.] * 3,
+        'gps_fit_altitude_dom_world [m]': [123.] * 3,
+        'gps_altitude_dom_world [m]': [999.] * 3})}
+    if not fit_altitude_available:
+        session['df'] = session['df'].drop(columns=['gps_fit_altitude_dom_world [m]'])
+    profile = {'normalization_ranges': [{'signal': {'end': 'front', 'quantity': 'disp', 'domain': 'wheel', 'unit': 'mm'}, 'full_range': 200}]}
+    record = generate_exports(tmp_path, {'byb': {'enabled': True}}, phase='processed',
+        source=tmp_path / 'ride.bdq', input_kind='bdq', run_id='run', session_id='ride',
+        session=session, bike_profile=profile)[0]
+    assert record['status'] == 'succeeded'
+    data = next((tmp_path / 'exports/byb/run/ride').glob('*.byb')).read_bytes()
+    assert struct.unpack_from('<f', data, 268 + 24)[0] == (123. if fit_altitude_available else 0.)
+    if not fit_altitude_available:
+        assert any('altitude' in w and 'placeholder' in w for w in record['warnings'])

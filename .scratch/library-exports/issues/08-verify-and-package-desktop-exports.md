@@ -9,7 +9,7 @@ simple results view, with operator documentation and verification evidence.
 06 — Inspect export results inside Import Manager;
 07 — Generate validated BYB exports automatically.
 
-**Status:** BYB gate removed; release regression and packaging in progress; not published.
+**Status:** Implemented and verified in Windows Desktop 0.6.5-dev; not published. See [verification and manual-check limits](../../../docs/design/library-export-verification.md).
 
 - [ ] Run the relevant complete regression suites and required checks once the
       integrated feature is ready; resolve regressions in import/provisioning,

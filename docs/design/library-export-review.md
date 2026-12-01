@@ -103,3 +103,31 @@ Python compilation and the test suites supply the applicable checks.
 
 Frozen-preview evidence is recorded separately when complete. No production BYB
 compatibility claim is made by these corrections.
+
+## BYB release review — 2026-12-01
+
+Two fresh reviewers independently reviewed the changes from `238af348` through
+`4826948b`, with the user's approved relative-baseline policy as the current
+specification. The earlier BYB gate no longer applies.
+
+### Standards
+
+No hard standards breaches, new heuristic smells or correctness findings were
+reported for the BYB release changes. Application interoperability was assessed
+separately; this review did not claim to repeat the application checks.
+
+### Spec
+
+One P2 finding: legacy primary-frame FIT GPS could take altitude from the logger
+GPS columns while taking position/speed from FIT. The fallback now stays within
+the selected GPS family. If that family has no altitude, it emits the documented
+zero placeholder and warning instead of borrowing another source's measurement.
+Regression coverage checks both present and missing FIT altitude. The reviewer
+independently reproduced the corrected behavior and reported no remaining
+confirmed findings.
+
+Final regression after the correction: **662 passed, 1 skipped**, with nine
+existing dependency/deprecation warnings. Frozen-code comparison confirms the
+packaged exporter, shared export lifecycle and dialogs match the reviewed
+sources. Functional frozen-import and target-application evidence are recorded
+in [release verification](library-export-verification.md).

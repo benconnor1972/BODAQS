@@ -8,7 +8,7 @@ that the target BYB application interprets as the intended BODAQS displacement.
 and generate syn through generic export settings. The proof must establish a
 usable contract and any format-dependent user choices must also be resolved.
 
-**Status:** Baseline policy approved and gate removed by user on 2026-12-01; implemented, under release review; not published.
+**Status:** Implemented and independently reviewed under the user-approved baseline-removal policy; source, frozen import and BYB Telemetry 3.0.1 checks passed; not published. See [release verification](../../../docs/design/library-export-verification.md).
 
 - [ ] Refine this ticket from the compatibility evidence and subsequent agreed
       decisions before treating it as ready. Do not invent BYB-specific fields,
