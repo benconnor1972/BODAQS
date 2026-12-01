@@ -405,6 +405,16 @@ def _write_session_archive(
     return archive_path
 
 
+def _write_wheel_session_archive(inbox_dir: Path, *, stem: str) -> Path:
+    path = _write_session_archive(inbox_dir, stem=stem)
+    with zipfile.ZipFile(path) as archive:
+        entries = [(name, archive.read(name).decode('utf-8').replace('dom_suspension', 'dom_wheel').replace('"domain": "suspension"', '"domain": "wheel"')) for name in archive.namelist()]
+    with zipfile.ZipFile(path, 'w') as archive:
+        for name, text in entries:
+            archive.writestr(name, text)
+    return path
+
+
 _BDQ_FILE_HEADER = struct.Struct("<8sHHIQII")
 _BDQ_CHUNK_HEADER = struct.Struct("<4sHHIII")
 _BDQ_DATA_HEADER = struct.Struct("<IIQHH")
@@ -1705,17 +1715,18 @@ def test_run_sources_once_writes_data_syn_bike_outputs_when_library_enables_them
     metadata["exports"]["data_syn_bike"]["drop_inactive"] = False
     library.metadata_path.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     source_root = _prepare_source(tmp_path, "source_a", library.artifacts_dir)
-    archive_path = _write_session_archive(source_root / "inbox", stem="session_001")
+    archive_path = _write_wheel_session_archive(source_root / "inbox", stem="session_001")
     _set_old_mtime(archive_path)
 
     report = run_sources_once([source_root])
 
     assert report["totals"]["imported"] == 1
     record = report["sources"][0]["imported"][0]
-    syn_dir = library.artifacts_dir / "syn"
+    syn_dir = library.artifacts_dir / 'exports' / 'syn' / record['run_id'] / record['session_id']
     csv_files = list(syn_dir.glob("*__data_syn_bike.csv"))
-    settings_files = list(syn_dir.glob("*__data_syn_bike_settings.txt"))
-    manifest = json.loads((syn_dir / "data_syn_bike_export_manifest.json").read_text(encoding="utf-8"))
+    settings_files = list(syn_dir.glob("import_settings.txt"))
+    result_dir = library.artifacts_dir / 'exports/results' / record['run_id'] / record['session_id']
+    manifest = json.loads(next(result_dir.glob('data_syn_bike_*.json')).read_text(encoding='utf-8'))
     run_manifest = json.loads(
         (library.artifacts_dir / "runs" / record["run_id"] / "manifest.json").read_text(encoding="utf-8")
     )
@@ -1723,7 +1734,8 @@ def test_run_sources_once_writes_data_syn_bike_outputs_when_library_enables_them
     assert len(csv_files) == 1
     assert len(settings_files) == 1
     assert "ADC bit count: 12" in settings_files[0].read_text(encoding="utf-8")
-    assert f"{record['run_id']}/{record['session_id']}" in manifest["records"]
+    assert manifest['status'] == 'succeeded'
+    assert manifest['analysis_status'] == 'succeeded'
     assert (
         run_manifest["pipeline_config"]["archive_import"]["data_syn_bike_export"]["status"]
         == "succeeded"

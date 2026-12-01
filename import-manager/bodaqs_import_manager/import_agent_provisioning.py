@@ -940,7 +940,8 @@ def parse_import_agent_app_config(value: Mapping[str, Any] | str | bytes | Path)
             field_name="libraries[].artifacts_dir",
         )
         data_syn_bike_export_enabled = item.get("data_syn_bike_export_enabled")
-        if data_syn_bike_export_enabled is None:
+        if (artifacts_dir / 'library_definition.json').is_file() or data_syn_bike_export_enabled is None:
+            # The library owns export settings; this legacy app field is a cache.
             data_syn_bike_export_enabled = _library_metadata_data_syn_bike_export_enabled(artifacts_dir)
         libraries.append(
             ImportAgentLibraryConfig(
@@ -1674,7 +1675,8 @@ def update_import_agent_library_data_syn_bike_export_enabled(
     merged_syn_export = dict(payload["exports"]["data_syn_bike"])
     merged_syn_export.update({k: v for k, v in dict(existing_syn_export).items() if k != "enabled"})
     merged_syn_export["enabled"] = bool(enabled)
-    payload["exports"]["data_syn_bike"] = merged_syn_export
+    payload = {**existing_metadata, **{k: v for k, v in payload.items() if k != 'exports'}}
+    payload['exports'] = {**dict(existing_exports or {}), 'data_syn_bike': merged_syn_export}
     _write_json(
         metadata_path,
         payload,

@@ -18,6 +18,7 @@ import pandas as pd
 
 from ..gps_semantics import preferred_gps_source_name, resolve_gps_columns
 from ..resample import resample_to_time_grid
+from ..timebase import continuous_segments, finite_segments
 
 
 DATA_SYN_BIKE_FORMAT = "data_syn_bike"
@@ -118,11 +119,30 @@ def export_data_syn_bike_resolved(
 
     active_mask = _active_rows_mask(df)
     inactive_rows_total = int((~active_mask).sum())
-    regions = _activity_regions(df, active_mask, split_by_activity=bool(config["split_by_activity"]))
+    valid = np.isfinite(pd.to_numeric(df['time_s'], errors='coerce').to_numpy(dtype=float))
+    absent_ends = []
+    for end, col in [('front', front_col), ('rear', rear_col)]:
+        if col is None:
+            absent_ends.append(end)
+            continue
+        if config['raw_scale_mode'] == 'processed_wheel_travel':
+            travel, _ = _raw_full_scale_for_end(end, config=config, calibration_full_travel=None)
+            if travel is None or travel <= 0:
+                raise ValueError(f'{end}: present displacement requires positive full-scale travel')
+        valid &= np.isfinite(pd.to_numeric(df[col], errors='coerce').to_numpy(dtype=float))
+    if len(absent_ends) == 2:
+        valid[:] = False
+    invalid_rows = int((~valid).sum())
+    # Count-based receivers cannot express elapsed holes. Always start a new
+    # file across timing boundaries or omitted rows; retain source offsets.
+    ranges = finite_segments(np.where(valid, 0., np.nan), continuous_segments(df))
+    if config['split_by_activity']:
+        ranges = finite_segments(np.where(active_mask.to_numpy(dtype=bool), 0., np.nan), ranges)
+    regions = [_region_record(df, start, end) for start, end in ranges]
 
     exports: list[dict[str, Any]] = []
     for region_index, region in enumerate(regions):
-        if bool(config["split_by_activity"]):
+        if len(regions) > 1:
             export_id = f"activity_{region_index + 1:03d}"
         else:
             export_id = "session"
@@ -168,6 +188,9 @@ def export_data_syn_bike_resolved(
         "run_id": run_id,
         "n_exports": len(exports),
         "input_rows": int(len(df)),
+        "invalid_rows_omitted": invalid_rows,
+        "absent_ends": absent_ends,
+        "warnings": [f'{end}: absent channel; zero values are placeholders' for end in absent_ends],
         "exported_rows": int(sum(len(item["dataframe"]) for item in exports)),
         "inactive_rows_dropped": inactive_rows_total if bool(config["drop_inactive"]) else 0,
         "split_by_activity": bool(config["split_by_activity"]),
