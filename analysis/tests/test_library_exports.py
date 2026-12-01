@@ -111,7 +111,7 @@ def test_failed_export_and_result_persistence_do_not_fail_analysis(tmp_path):
     from bodaqs_analysis.import_agent import run_sources_once
     root = tmp_path / 'library'
     source = _prepare_source(tmp_path, 'source_a', root)
-    save_export_settings(root, {'csv': {'enabled': True}, 'byb': {'enabled': True},
+    save_export_settings(root, {'csv': {'enabled': True}, 'unsupported': {'enabled': True},
                                'data_syn_bike': {'enabled': True, 'drop_inactive': False}})
     (root / 'exports').mkdir()
     (root / 'exports/results').write_text('Simulated unwritable result directory')
@@ -120,7 +120,7 @@ def test_failed_export_and_result_persistence_do_not_fail_analysis(tmp_path):
     report = run_sources_once([source])
     assert report['totals']['imported'] == 1
     records = report['sources'][0]['imported'][0]['exports']
-    assert {r['format']: r['status'] for r in records} == {'csv': 'not_applicable', 'byb': 'failed', 'data_syn_bike': 'succeeded'}
+    assert {r['format']: r['status'] for r in records} == {'csv': 'not_applicable', 'unsupported': 'failed', 'data_syn_bike': 'succeeded'}
     assert all(r.get('persistence_error') for r in records)
     assert list(root.glob('exports/syn/*/*/*.csv'))
 
@@ -306,11 +306,11 @@ def test_import_progress_exposes_each_export_outcome_to_activity_log(tmp_path):
     from bodaqs_analysis.import_agent import run_sources_once
     root = tmp_path / 'library'
     source = _prepare_source(tmp_path, 'source_a', root)
-    save_export_settings(root, {'csv': {'enabled': True}, 'byb': {'enabled': True}})
+    save_export_settings(root, {'csv': {'enabled': True}, 'unsupported': {'enabled': True}})
     ride = _write_bdq_input(source / 'inbox', stem='ride')
     _set_old_mtime(ride)
     progress = []
     report = run_sources_once([source], progress_callback=progress.append)
     assert report['totals']['imported'] == 1
     outcomes = [p['export_result'] for p in progress if p['event'] == 'export_completed']
-    assert {r['format']: r['status'] for r in outcomes} == {'csv': 'succeeded', 'byb': 'failed'}
+    assert {r['format']: r['status'] for r in outcomes} == {'csv': 'succeeded', 'unsupported': 'failed'}

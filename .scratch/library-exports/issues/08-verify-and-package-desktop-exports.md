@@ -9,7 +9,7 @@ simple results view, with operator documentation and verification evidence.
 06 — Inspect export results inside Import Manager;
 07 — Generate validated BYB exports automatically.
 
-**Status:** Draft for review; not published.
+**Status:** BYB gate removed; release regression and packaging in progress; not published.
 
 - [ ] Run the relevant complete regression suites and required checks once the
       integrated feature is ready; resolve regressions in import/provisioning,

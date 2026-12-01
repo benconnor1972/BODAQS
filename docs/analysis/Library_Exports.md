@@ -80,12 +80,40 @@ or prevent another export type from running.
 There are no ad-hoc export, retry, regenerate or delete actions in this slice.
 Notebook batch preprocessing does not generate these automated exports.
 
-## BYB status
+## BYB
 
-BYB is shown as unavailable pending the
-[BYB Telemetry 3.0.1 compatibility gate](../design/byb-export-compatibility.md).
-The experimental format opens and represents movement, but the receiver's
-automatic zero removes the recording's absolute displacement baseline. A
-production writer must preserve the agreed calibrated displacement or use a
-different policy explicitly agreed by the user. No unverified production BYB
-writer is shipped.
+Enable **BYB** in Export settings to generate `.byb` files for BYB Telemetry
+3.0.1. **Exclude inactive periods** defaults on. Each timing gap, invalid interval
+or excluded period starts a separate file, preserving source time offsets in
+`metadata.json` under `exports/byb/<run_id>/<session_id>/`.
+
+The first release exports **relative wheel displacement**. It removes each
+file's minimum displacement and BYB can apply an additional automatic zero.
+Absolute sag and displacement offsets are not preserved. The user explicitly
+accepted this policy on 2026-12-01. Removed baselines are recorded per file.
+
+The exporter selects 500 Hz, or 1000 Hz for processed data above 500 Hz, and
+linearly resamples within each continuous interval. It adds no smoothing.
+Metadata records original bounds, the last retained source time, output rate
+and 12-bit quantization precision. Source rates above 1000 Hz lose resolution;
+sub-millisecond timing is not represented. Intervals shorter than two output
+samples are omitted with a warning.
+
+Each recording contains embedded synthetic sensor/setup values with identity
+geometry. The numbers already represent wheel displacement; do not apply a
+physical linkage or head-angle conversion again. Use BYB's automatic sensor
+calibration. `import_settings.txt` explains the encoding. Available GPS position,
+speed and altitude use the same selected source as syn.
+
+One absent end is a zero placeholder, explicitly identified in warnings.
+Missing GPS values and omitted IMU/auxiliary channels also use labelled zero
+placeholders. Nominal 29-inch wheel sizes fill required setup fields and are
+not physical bike measurements; speed comes from GPS. If the measured relative
+range exceeds configured travel, the virtual range expands to avoid clipping,
+and a warning states that BYB percentages use the expanded range.
+
+BYB's displayed timing in the validation fixtures differs by at most 4 ms,
+and its additional processing can change displayed peaks beyond ADC rounding.
+See [application evidence](../design/byb-export-compatibility.md) for measured
+checks. Other BYB versions have not been verified. The existing BODAQS BYB
+import reader supports V2; generated V3 files target the BYB application.

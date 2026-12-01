@@ -37,8 +37,7 @@ class ExportSettingsDialog(tk.Toplevel):
         self.enabled = {}
         for index, (key, name) in enumerate(FORMAT_NAMES.items()):
             self.enabled[key] = tk.BooleanVar(value=self.settings[key]['enabled'])
-            ttk.Checkbutton(formats, text=name, variable=self.enabled[key],
-                            state='disabled' if key == 'byb' else 'normal').grid(row=index, column=0, sticky='w', pady=6)
+            ttk.Checkbutton(formats, text=name, variable=self.enabled[key]).grid(row=index, column=0, sticky='w', pady=6)
             ttk.Button(formats, text='Options', command=lambda k=key: self.show_format(k)).grid(row=index, column=1, padx=6)
         self.options = ttk.LabelFrame(self, text='syn', padding=12)
         self.options.grid(row=1, column=1, sticky='nsew', padx=(0, 12))
@@ -46,6 +45,7 @@ class ExportSettingsDialog(tk.Toplevel):
         syn = self.settings['data_syn_bike']
         self.drop_inactive = tk.BooleanVar(value=syn.get('drop_inactive', True))
         self.separate = tk.BooleanVar(value=syn.get('split_by_activity', False))
+        self.byb_drop_inactive = tk.BooleanVar(value=self.settings['byb'].get('drop_inactive', True))
         self.convert_legacy = tk.BooleanVar(value=False)
         streams = self.settings['csv'].get('streams')
         self.all_streams = tk.BooleanVar(value=streams is None)
@@ -107,7 +107,10 @@ class ExportSettingsDialog(tk.Toplevel):
             self.update_csv_controls()
             ttk.Label(self.options, text='Enter additional keys for streams not yet recorded. Missing selections are reported with the export result.', wraplength=410).grid(sticky='w', pady=6)
         else:
-            ttk.Label(self.options, text='BYB generation is awaiting validation in BYB Telemetry 3.0.1. It cannot be enabled yet.', wraplength=410).grid(sticky='w', pady=6)
+            ttk.Label(self.options, text='Export relative wheel displacement for BYB Telemetry 3.0.1.', wraplength=410).grid(sticky='w', pady=6)
+            ttk.Checkbutton(self.options, text='Exclude inactive periods', variable=self.byb_drop_inactive).grid(sticky='w', pady=6)
+            ttk.Label(self.options, text='Each file is re-zeroed. Absolute sag and displacement offsets are not preserved.', wraplength=410).grid(sticky='w', pady=6)
+            ttk.Label(self.options, text='500 or 1000 Hz output, selected from the processed sample rate, with embedded setup. Gaps, invalid data and excluded intervals start new files. Source time offsets are retained in JSON metadata.', wraplength=410).grid(sticky='w', pady=6)
 
     def set_stream_key(self, key, selected):
         keys = [s.strip() for s in self.stream_keys.get().split(',') if s.strip()]
@@ -126,6 +129,7 @@ class ExportSettingsDialog(tk.Toplevel):
         for key, variable in self.enabled.items():
             settings[key]['enabled'] = variable.get()
         settings['data_syn_bike'].update(drop_inactive=self.drop_inactive.get(), split_by_activity=self.separate.get())
+        settings['byb']['drop_inactive'] = self.byb_drop_inactive.get()
         if self.convert_legacy.get():
             settings['data_syn_bike']['raw_scale_mode'] = 'processed_wheel_travel'
         settings['csv']['streams'] = None if self.all_streams.get() else list(dict.fromkeys(

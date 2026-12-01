@@ -8,7 +8,7 @@ that the target BYB application interprets as the intended BODAQS displacement.
 and generate syn through generic export settings. The proof must establish a
 usable contract and any format-dependent user choices must also be resolved.
 
-**Status:** Gated draft for review; not implementation-ready or published.
+**Status:** Baseline policy approved and gate removed by user on 2026-12-01; implemented, under release review; not published.
 
 - [ ] Refine this ticket from the compatibility evidence and subsequent agreed
       decisions before treating it as ready. Do not invent BYB-specific fields,
@@ -33,3 +33,9 @@ usable contract and any format-dependent user choices must also be resolved.
 
 **Readiness gate:** Neither a research ticket's closure nor a ready-for-agent
 label substitutes for successful compatibility evidence and resolved decisions.
+
+
+Approved first-release exception: each BYB file is relative to its removed
+baseline, with additional receiver automatic zero permitted. Absolute sag is
+not preserved. Both 500/1000 Hz, gaps, a missing end, GPS and native pipeline
+geometry have been checked in BYB Telemetry 3.0.1. See the compatibility evidence.

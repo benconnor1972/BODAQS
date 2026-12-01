@@ -1,8 +1,8 @@
 # Library export settings
 
-Status: scope and format-independent decisions agreed; BYB-dependent design
-awaits compatibility evidence. Generic settings, syn, recorded CSV and results
-implementation is reviewed and verified locally; BYB generation and the complete package remain gated.
+Status: first-release scope agreed, including the user-approved BYB baseline
+removal exception on 2026-12-01. All three exporters are implemented; release
+review, regression and installer verification are in progress.
 Started: 2026-11-30 (Australia/Perth).
 Code baseline: `238af348b5a0c4bf06d5aa37f6dcceee77203067`.
 
@@ -326,3 +326,19 @@ the only result actions in this slice.
   and data validation, the BYB proof milestone and results presentation.
 - The final scope choice keeps the simple export-results view in Import Manager
   and defers broader library browsing and desktop redesign.
+
+
+## BYB first-release decision ? 2026-12-01
+
+The user clarified: "Baseline removal is acceptable for the first release.
+Remove the gating." This supersedes earlier open-gate statements in the design
+history above. BYB can now be enabled through Export settings. It exports
+relative wheel displacement at 500 or 1000 Hz, with embedded identity geometry,
+per-file baseline/source-time metadata, explicit placeholders, and file splits
+at gaps, invalid values and excluded intervals. Its only initial option is
+Exclude inactive periods (on by default); rate and setup are automatic.
+
+Production application checks are in [the compatibility evidence](byb-export-compatibility.md).
+Fixed-zero calibration and absolute sag preservation are deferred. This removes
+the dependency preventing implementation of tickets 07 and 08; it does not
+remove the obligation to validate output, report limitations or test packaging.

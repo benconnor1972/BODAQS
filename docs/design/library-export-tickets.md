@@ -135,3 +135,12 @@ Tests exercise public conversion/results interfaces, real temporary import
 sources, and actual native Save/Cancel/filter controls. The first full analysis
 run found one Wi-Fi test adapter that needed to forward the new optional
 settings-snapshot argument; its targeted regression now passes.
+
+
+## BYB dependency resolved ? 2026-12-01
+
+The user explicitly accepted baseline removal and removed the gate. Production
+BYB output, its settings and application checks are implemented. Ticket07 is
+under release review; ticket08 can proceed to full regression and packaging.
+Earlier gated descriptions above record the original dependency, not a current
+blocker. See [the accepted policy and evidence](byb-export-compatibility.md).

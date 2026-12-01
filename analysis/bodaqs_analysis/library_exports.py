@@ -40,7 +40,7 @@ def load_export_settings(root: str | Path) -> dict[str, Any]:
         'data_syn_bike': {'enabled': False, 'raw_scale_mode': 'processed_wheel_travel',
                           'drop_inactive': True, 'split_by_activity': False},
         'csv': {'enabled': False, 'streams': None},
-        'byb': {'enabled': False},
+        'byb': {'enabled': False, 'drop_inactive': True},
     }
     for key, value in defaults.items():
         if key in settings and not isinstance(settings[key], Mapping):
@@ -120,6 +120,9 @@ def generate_exports(root: str | Path, settings: Mapping, *, phase: str,
         try:
             output = root / 'exports' / FORMAT_NAMES.get(key, _component(key)).lower() / _component(run_id) / _component(session_id)
             record['output_dir'] = output.relative_to(root).as_posix()
+            if key in ('data_syn_bike', 'byb') and bike_profile_path is not None:
+                from .bike_profile import load_bike_profile
+                bike_profile = load_bike_profile(bike_profile_path)
             if key == 'csv':
                 if input_kind != 'bdq':
                     record.update(status='not_applicable', diagnostics=['Recorded CSV requires an original BDQ input.'])
@@ -131,9 +134,6 @@ def generate_exports(root: str | Path, settings: Mapping, *, phase: str,
             elif key == 'data_syn_bike':
                 from .exporters.data_syn_bike import (export_data_syn_bike_resolved, write_data_syn_bike_exports,
                     bike_profile_travel_ranges, data_syn_bike_manual_settings, render_data_syn_bike_manual_settings_text)
-                if bike_profile_path is not None:
-                    from .bike_profile import load_bike_profile
-                    bike_profile = load_bike_profile(bike_profile_path)
                 config = {k: v for k, v in options.items() if k != 'enabled'}
                 config.setdefault('raw_scale_mode', 'processed_wheel_travel')
                 if config['raw_scale_mode'] == 'processed_wheel_travel':
@@ -154,7 +154,10 @@ def generate_exports(root: str | Path, settings: Mapping, *, phase: str,
                         'files': [{'path': Path(f['path']).name, 'metadata': f['metadata']} for f in written['written']]})
                     record['files'].append((output / 'metadata.json').relative_to(root).as_posix())
             elif key == 'byb':
-                raise ValueError('BYB generation awaits the BYB Telemetry application compatibility proof.')
+                from .exporters.byb import export_byb
+                record.update(export_byb(session, output, bike_profile=bike_profile,
+                                         drop_inactive=bool(options.get('drop_inactive', True))))
+                record['files'] = [(output / name).relative_to(root).as_posix() for name in record['files']]
             else:
                 raise ValueError(f'Unsupported export format: {key}')
         except Exception as exc:

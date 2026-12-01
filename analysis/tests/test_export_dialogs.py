@@ -79,3 +79,18 @@ def test_known_stream_checkbox_selects_explicit_csv_stream(tmp_path):
         assert load_export_settings(tmp_path)['csv']['streams'] == ['primary']
     finally:
         root.destroy()
+
+
+def test_byb_can_be_enabled_and_its_options_saved(tmp_path):
+    from bodaqs_import_manager.export_dialogs import ExportSettingsDialog
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        dialog = ExportSettingsDialog(root, tmp_path)
+        next(w for w in descendants(dialog) if isinstance(w, ttk.Checkbutton) and w.cget('text') == 'BYB').invoke()
+        [w for w in descendants(dialog) if isinstance(w, ttk.Button) and w.cget('text') == 'Options'][1].invoke()
+        next(w for w in descendants(dialog) if isinstance(w, ttk.Checkbutton) and w.cget('text') == 'Exclude inactive periods').invoke()
+        next(w for w in descendants(dialog) if isinstance(w, ttk.Button) and w.cget('text') == 'Save').invoke()
+        assert load_export_settings(tmp_path)['byb'] == {'enabled': True, 'drop_inactive': False}
+    finally:
+        root.destroy()
