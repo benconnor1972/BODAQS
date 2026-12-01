@@ -6,7 +6,7 @@ unusable or omitted suspension data.
 
 **Blocked by:** 02 — Configure and generate syn through generic export settings.
 
-**Status:** Implemented locally; verification/review in progress; not published.
+**Status:** Implemented and reviewed locally; source and frozen syn/CSV verification passed; not published.
 
 - [ ] Count-based exports split at genuine timing/continuous-segment boundaries
       and preserve each output's original time bounds/start offset in metadata.

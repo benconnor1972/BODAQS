@@ -2,7 +2,7 @@
 
 Status: scope and format-independent decisions agreed; BYB-dependent design
 awaits compatibility evidence. Generic settings, syn, recorded CSV and results
-implementation is in progress; BYB generation and the complete package remain gated.
+implementation is reviewed and verified locally; BYB generation and the complete package remain gated.
 Started: 2026-11-30 (Australia/Perth).
 Code baseline: `238af348b5a0c4bf06d5aa37f6dcceee77203067`.
 
@@ -242,8 +242,11 @@ Q10-Q18 were accepted together without exceptions:
 ## Final-round findings
 
 - An import run ID is allocated before analysis, but session identity is assigned
-  after analysis currently. BDQ identity can be resolved earlier from the same
-  embedded-recording-ID/filename rule used by the loader. Generating raw CSV
+  after analysis currently. Investigation initially suggested the BDQ loader's
+  embedded-recording-ID/filename rule could be used early. Implementation review
+  found that final preprocessing replaces the loader ID with the data filename
+  stem. Early export identity must follow that final rule; the embedded ID stays
+  in original metadata. Generating raw CSV
   despite analysis failure is feasible, but requires separation from analysis
   configuration prerequisites and independent durable export-outcome reporting.
   Failed analysis currently removes canonical run/session artifact trees.

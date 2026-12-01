@@ -7,7 +7,7 @@ format list can accept the other agreed types as they become available.
 
 **Blocked by:** None (no technical dependency on the BYB format proof).
 
-**Status:** Implemented locally; verification/review in progress; not published.
+**Status:** Implemented and reviewed locally; source and frozen syn/CSV verification passed; not published.
 
 - [ ] The library context menu opens the native Format list settings dialog with
       enablement visible beside the selected format's options and Save/Cancel.

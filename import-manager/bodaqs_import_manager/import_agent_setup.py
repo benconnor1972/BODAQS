@@ -26,8 +26,8 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from .export_dialogs import ExportSettingsDialog, ExportResultsDialog
-from bodaqs_analysis.library_exports import export_settings_summary
+from .export_dialogs import ExportSettingsDialog, ExportResultsDialog, OUTCOME_LABELS
+from bodaqs_analysis.library_exports import export_settings_summary, FORMAT_NAMES
 from bodaqs_analysis.byb import load_byb_setup
 
 try:
@@ -2123,6 +2123,18 @@ class ImportAgentManagerWindow:
         label = "Watch" if origin == "watch" else "Import"
         archive_name = str(progress.get("archive_name") or "")
         remote_session_id = str(progress.get("remote_session_id") or "")
+
+        if event == 'export_completed':
+            outcome = progress.get('export_result')
+            if not isinstance(outcome, Mapping):
+                return None
+            kind = FORMAT_NAMES.get(outcome.get('format'), outcome.get('format', 'Unknown'))
+            status = OUTCOME_LABELS.get(outcome.get('status'), 'Unknown')
+            details = [str(item) for item in outcome.get('diagnostics', [])]
+            if outcome.get('persistence_error'):
+                details.append('Could not save export result: ' + str(outcome['persistence_error']))
+            suffix = ': ' + '; '.join(details) if details else ''
+            return f'{label} source {source_id}: {kind} export for {archive_name}: {status}{suffix}.'
 
         if event == "remote_status":
             state = str(progress.get("remote_state") or "unknown")

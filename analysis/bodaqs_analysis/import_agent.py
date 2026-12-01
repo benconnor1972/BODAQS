@@ -1016,6 +1016,10 @@ class ImportSourceRunner:
             logger.exception('Cannot load export settings; continuing session processing')
             return {}
 
+    def _emit_export_progress(self, record, progress_callback, archive_progress) -> None:
+        for outcome in record.get('exports', []):
+            self._emit_progress(progress_callback, 'export_completed', export_result=outcome, **archive_progress)
+
     def _resolve_session_note_template_path(self) -> Path:
         if not self.source.session_note.attach_on_import:
             raise ValueError("Session-note auto-attach is not enabled for this source")
@@ -2168,6 +2172,7 @@ class ImportSourceRunner:
                 **archive_progress,
             )
             record = self.import_candidate(candidate, batch=batch, export_settings_snapshot=export_settings_snapshot)
+            self._emit_export_progress(record, progress_callback, archive_progress)
             if remote_acquisition is not None and deferred_remote_postprocess is not None:
                 summary_record = record
                 deferred_remote_postprocess.append(
@@ -2207,6 +2212,7 @@ class ImportSourceRunner:
                 "error": f"{type(exc).__name__}: {exc}",
             }
             error_record.update(getattr(exc, 'export_context', {}))
+            self._emit_export_progress(error_record, progress_callback, archive_progress)
             self.state.upsert(candidate.processing_key, error_record)
             if remote_acquisition is not None:
                 self._record_logger_wifi_failure(
@@ -2580,11 +2586,14 @@ class ImportSourceRunner:
 
         try:
             run_id = self._ensure_import_batch_run(batch)
-            if candidate.input_kind == 'bdq':
-                info = read_bdq(candidate.claimed_archive_path)
-                session_id = str(info.metadata.get('recording_id') or candidate.claimed_archive_path.stem)
+            # Match preprocess_session's final identity, not the intermediate
+            # BDQ loader ID: non-BYB inputs use their data filename stem.
+            if candidate.byb_context is not None:
+                session_id = str(candidate.byb_context['session']['session_id'])
+            elif candidate.contract is not None:
+                session_id = candidate.contract.session_stem
             else:
-                session_id = (str(candidate.byb_context['session']['session_id']) if candidate.byb_context else candidate.claimed_archive_path.stem)
+                session_id = candidate.claimed_archive_path.stem
             export_records.extend(generate_exports(self.store.root, export_settings, phase='recorded',
                 source=candidate.claimed_archive_path, input_kind=candidate.input_kind, run_id=run_id, session_id=session_id))
             if candidate.input_kind == 'bdq':

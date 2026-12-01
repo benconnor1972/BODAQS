@@ -123,8 +123,8 @@ ready while its format/decision gates remain unresolved.
 ## Implementation checkpoint ? 2026-12-01
 
 The user approved this breakdown and its test seams, then invoked `/implement`.
-Slices 02?06 are implemented locally and undergoing integrated verification and
-review. Slice 01 found a concrete calibration limitation in the receiving
+Slices 02?06 are implemented, reviewed and verified at the source and frozen
+Import Manager seams; see [verification](library-export-verification.md). Slice 01 found a concrete calibration limitation in the receiving
 application; see [the evidence](byb-export-compatibility.md). The user has been
 asked whether baseline removal is acceptable. Slice 07 remains gated by that
 choice and usable interoperability evidence. Slice 08 is not complete while

@@ -1,5 +1,6 @@
 import json
 import tkinter as tk
+import time
 from tkinter import ttk
 
 from bodaqs_analysis.library_exports import load_export_settings
@@ -44,6 +45,10 @@ def test_results_filter_missing_files_and_copy_details(tmp_path):
     try:
         dialog = ExportResultsDialog(root, tmp_path)
         table = next(w for w in descendants(dialog) if isinstance(w, ttk.Treeview))
+        deadline = time.monotonic() + 5
+        while not table.get_children() and time.monotonic() < deadline:
+            root.update()
+            time.sleep(.01)
         assert len(table.get_children()) == 1
         table.selection_set(table.get_children()[0])
         table.event_generate('<<TreeviewSelect>>')

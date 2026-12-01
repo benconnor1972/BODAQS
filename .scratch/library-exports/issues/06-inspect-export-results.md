@@ -6,7 +6,7 @@ opening a general library browser or starting Workbench.
 
 **Blocked by:** 02 — Configure and generate syn through generic export settings.
 
-**Status:** Implemented locally; verification/review in progress; not published.
+**Status:** Implemented and reviewed locally; source and frozen syn/CSV verification passed; not published.
 
 - [ ] Details exposes Export results, opening the simple native read-only table
       with recording, run, format and outcome, newest first, plus format/status

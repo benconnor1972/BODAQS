@@ -7,12 +7,17 @@ import os
 import subprocess
 import sys
 import tkinter as tk
+from queue import Queue, Empty
+from threading import Thread
 from pathlib import Path
 from tkinter import ttk, messagebox
 
 from bodaqs_analysis.library_exports import (
     FORMAT_NAMES, load_export_settings, save_export_settings, read_export_results, export_file_path,
 )
+
+OUTCOME_LABELS = {'succeeded': 'Succeeded', 'failed': 'Failed', 'incomplete': 'Incomplete',
+                  'skipped': 'Skipped', 'not_applicable': 'Not applicable', 'unknown': 'Unknown'}
 
 
 class ExportSettingsDialog(tk.Toplevel):
@@ -146,13 +151,16 @@ class ExportResultsDialog(tk.Toplevel):
         filters = ttk.Frame(self, padding=12)
         filters.grid(row=0, column=0, sticky='ew')
         self.format_filter, self.status_filter = tk.StringVar(value='All'), tk.StringVar(value='All')
-        for label, variable, values in [('Type', self.format_filter, ['All', *FORMAT_NAMES.values()]),
-                ('Outcome', self.status_filter, ['All', 'succeeded', 'failed', 'incomplete', 'skipped', 'not_applicable', 'unknown'])]:
+        for label, variable, values in [('Type', self.format_filter, ['All', *FORMAT_NAMES.values(), 'Unknown']),
+                ('Outcome', self.status_filter, ['All', *OUTCOME_LABELS.values()])]:
             ttk.Label(filters, text=label).pack(side='left', padx=6)
             choice = ttk.Combobox(filters, textvariable=variable, values=values, state='readonly', width=18)
             choice.pack(side='left')
             choice.bind('<<ComboboxSelected>>', lambda event: self.render())
-        ttk.Button(filters, text='Refresh', command=self.refresh).pack(side='right')
+        self.refresh_button = ttk.Button(filters, text='Refresh', command=self.refresh)
+        self.refresh_button.pack(side='right')
+        self.load_status = tk.StringVar(value='')
+        ttk.Label(filters, textvariable=self.load_status).pack(side='left', padx=12)
         columns = ('recording', 'run', 'type', 'outcome', 'analysis', 'files')
         self.table = ttk.Treeview(self, columns=columns, show='headings', selectmode='browse')
         for key, label in zip(columns, ['Recording', 'Run', 'Type', 'Outcome', 'Analysis', 'Files now']):
@@ -165,6 +173,9 @@ class ExportResultsDialog(tk.Toplevel):
         self.table.bind('<<TreeviewSelect>>', self.select)
         self.details = tk.Text(self, height=11, wrap='word', state='disabled')
         self.details.grid(row=2, column=0, sticky='ew', padx=12, pady=8)
+        detail_scrollbar = ttk.Scrollbar(self, orient='vertical', command=self.details.yview)
+        detail_scrollbar.grid(row=2, column=1, sticky='ns', pady=8)
+        self.details.configure(yscrollcommand=detail_scrollbar.set)
         buttons = ttk.Frame(self, padding=12)
         buttons.grid(row=3, column=0, sticky='e')
         self.open_button = ttk.Button(buttons, text='Open folder', command=self.open_folder, state='disabled')
@@ -172,20 +183,55 @@ class ExportResultsDialog(tk.Toplevel):
         self.copy_button = ttk.Button(buttons, text='Copy details', command=self.copy_details, state='disabled')
         self.copy_button.pack(side='left', padx=6)
         ttk.Button(buttons, text='Close', command=self.destroy).pack(side='left')
+        self.records = []
+        self.loading = False
+        self.poll_id = None
+        self.bind('<Destroy>', self.cancel_poll, add='+')
         self.refresh()
 
     def refresh(self):
-        self.records = read_export_results(self.library_root)
-        self.render()
+        if self.loading:
+            return
+        self.loading = True
+        self.load_status.set('Loading...')
+        self.refresh_button.configure(state='disabled')
+        mailbox = Queue()
+        def read():
+            try:
+                mailbox.put((read_export_results(self.library_root), None))
+            except Exception as exc:
+                mailbox.put(([], str(exc)))
+        def poll():
+            try:
+                records, error = mailbox.get_nowait()
+            except Empty:
+                self.poll_id = self.after(50, poll)
+                return
+            self.poll_id = None
+            self.loading = False
+            self.records = records
+            self.load_status.set(f"{len(records)} result{'s' if len(records) != 1 else ''}")
+            self.refresh_button.configure(state='normal')
+            self.render()
+            if error:
+                messagebox.showerror('Export results', error, parent=self)
+        Thread(target=read, name='export-results-reader', daemon=True).start()
+        self.poll_id = self.after(50, poll)
+
+    def cancel_poll(self, event):
+        if event.widget is self and self.poll_id is not None:
+            self.after_cancel(self.poll_id)
+            self.poll_id = None
 
     def render(self):
         self.table.delete(*self.table.get_children())
         for index, result in enumerate(self.records):
-            kind = FORMAT_NAMES.get(result['format'], result['format'])
-            if self.format_filter.get() not in ('All', kind) or self.status_filter.get() not in ('All', result.get('status', 'unknown')):
+            kind = FORMAT_NAMES.get(result['format'], 'Unknown' if result['format'] == 'unknown' else result['format'])
+            outcome = OUTCOME_LABELS.get(result.get('status'), 'Unknown')
+            if self.format_filter.get() not in ('All', kind) or self.status_filter.get() not in ('All', outcome):
                 continue
             self.table.insert('', 'end', iid=str(index), values=(result.get('recording', result.get('session_id', 'Unknown')),
-                result.get('run_id', 'Unknown'), kind, result.get('status', 'unknown'), result.get('analysis_status', 'unknown'), result.get('availability', 'Unknown')))
+                result.get('run_id', 'Unknown'), kind, outcome, result.get('analysis_status', 'unknown').capitalize(), result.get('availability', 'Unknown')))
         self.select()
 
     def selected(self):
@@ -196,7 +242,20 @@ class ExportResultsDialog(tk.Toplevel):
         record = self.selected()
         self.details.configure(state='normal')
         self.details.delete('1.0', 'end')
-        self.details.insert('1.0', json.dumps(record, indent=2) if record else 'Select an export result. Historical outcomes without records are unknown.')
+        if record:
+            lines = [f"Recorded outcome: {OUTCOME_LABELS.get(record.get('status'), 'Unknown')}",
+                     f"Analysis: {record.get('analysis_status', 'unknown').capitalize()}",
+                     f"Files now: {record.get('availability', 'Unknown')}"]
+            for key, label in [('analysis_error', 'Analysis error'), ('persistence_error', 'Reporting error')]:
+                if record.get(key):
+                    lines.extend(['', label + ': ' + record[key]])
+            for label, values in [('Warnings', record.get('warnings')), ('Diagnostics', record.get('diagnostics'))]:
+                if values:
+                    lines.extend(['', label + ':', *values])
+            lines.extend(['', 'Files:', *(record.get('files') or ['None'])])
+            self.details.insert('1.0', '\n'.join(str(line) for line in lines))
+        else:
+            self.details.insert('1.0', 'Select an export result. Historical outcomes without records are unknown.')
         self.details.configure(state='disabled')
         self.copy_button.configure(state='normal' if record else 'disabled')
         self.open_button.configure(state='normal' if self.existing_folder() else 'disabled')
@@ -212,10 +271,13 @@ class ExportResultsDialog(tk.Toplevel):
     def open_folder(self):
         folder = self.existing_folder()
         if folder:
-            if sys.platform == 'win32':
-                os.startfile(folder)
-            else:
-                subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(folder)])
+            try:
+                if sys.platform == 'win32':
+                    os.startfile(folder)
+                else:
+                    subprocess.Popen(['open' if sys.platform == 'darwin' else 'xdg-open', str(folder)])
+            except OSError as exc:
+                messagebox.showerror('Open export folder', str(exc), parent=self)
 
     def copy_details(self):
         if self.selected():

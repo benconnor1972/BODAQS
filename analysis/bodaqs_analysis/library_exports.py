@@ -31,6 +31,8 @@ def write_json_atomic(path: Path, value: Any) -> None:
 def load_export_settings(root: str | Path) -> dict[str, Any]:
     path = Path(root) / 'library_definition.json'
     metadata = json.loads(path.read_text(encoding='utf-8-sig')) if path.exists() else {}
+    if not isinstance(metadata, Mapping) or not isinstance(metadata.get('exports', {}), Mapping):
+        raise ValueError('Library metadata and exports must be JSON objects')
     settings = copy.deepcopy(metadata.get('exports', {}))
     if 'data_syn_bike' not in settings and isinstance(metadata.get('data_syn_bike_export'), dict):
         settings['data_syn_bike'] = copy.deepcopy(metadata['data_syn_bike_export'])
@@ -41,6 +43,8 @@ def load_export_settings(root: str | Path) -> dict[str, Any]:
         'byb': {'enabled': False},
     }
     for key, value in defaults.items():
+        if key in settings and not isinstance(settings[key], Mapping):
+            raise ValueError(f'{key}: export settings must be an object')
         settings[key] = {**value, **settings.get(key, {})}
     return settings
 
@@ -62,8 +66,12 @@ def save_export_settings(root: str | Path, settings: Mapping[str, Any]) -> None:
 
 
 def export_settings_summary(root: str | Path) -> str:
-    return ', '.join(FORMAT_NAMES.get(key, key) for key, value in load_export_settings(root).items()
-                     if isinstance(value, Mapping) and value.get('enabled')) or 'None'
+    try:
+        return ', '.join(FORMAT_NAMES.get(key, key) for key, value in load_export_settings(root).items()
+                         if isinstance(value, Mapping) and value.get('enabled')) or 'None'
+    except (OSError, ValueError, TypeError) as exc:
+        logger.warning('Unreadable export settings in %s: %s', root, exc)
+        return 'Unavailable'
 
 
 def _component(value: str) -> str:
@@ -174,58 +182,91 @@ def export_file_path(root: str | Path, name: str) -> Path:
     return path
 
 
+def _result_with_availability(root: Path, value: Any) -> dict:
+    if not isinstance(value, Mapping):
+        raise ValueError('Export result must be an object')
+    row = dict(value)
+    for name in ('format', 'run_id', 'session_id'):
+        if not isinstance(row.get(name), str) or not row[name]:
+            raise ValueError(f'Export result requires {name}')
+    files = row.get('files', [])
+    if not isinstance(files, list) or not all(isinstance(name, str) for name in files):
+        raise ValueError('Export files must be a list of paths')
+    present = sum(export_file_path(root, name).is_file() for name in files)
+    row['availability'] = ('No files' if not files else 'Available' if present == len(files)
+                           else 'Some files missing' if present else 'Missing')
+    row['updated_at'] = str(row.get('updated_at') or '')
+    row['status'] = str(row.get('status') or 'unknown')
+    row['analysis_status'] = str(row.get('analysis_status') or 'unknown')
+    if row.get('attempt_id') is not None and not isinstance(row['attempt_id'], str):
+        raise ValueError('Export attempt ID must be a string')
+    for field in ('analysis_error', 'persistence_error'):
+        if row.get(field) is not None:
+            row[field] = str(row[field])
+    for field in ('warnings', 'diagnostics'):
+        values = row.get(field)
+        row[field] = [str(value) for value in values] if isinstance(values, list) else [str(values)] if values else []
+    streams = row.get('streams')
+    row['streams'] = [dict(value) for value in streams if isinstance(value, Mapping) and isinstance(value.get('stream_key'), str)] if isinstance(streams, list) else []
+    row['files'] = files
+    return row
+
+
+def _history_records(path: Path) -> list[Mapping]:
+    if not path.is_file():
+        return []
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8-sig'))
+        if not isinstance(payload, Mapping) or not isinstance(payload.get('records'), Mapping):
+            raise ValueError('History requires a records object')
+        return [value for value in payload['records'].values() if isinstance(value, Mapping)]
+    except (OSError, ValueError, TypeError) as exc:
+        logger.warning('Unreadable history %s: %s', path, exc)
+        return []
+
+
 def read_export_results(root: str | Path) -> list[dict]:
     """Read metadata only; do not load the processed catalog or start services."""
     root = Path(root)
     records = []
     for path in (root / 'exports' / 'results').glob('*/*/*.json'):
         try:
-            record = json.loads(path.read_text(encoding='utf-8'))
-            files = record.get('files', [])
-            present = sum(export_file_path(root, name).is_file() for name in files)
-            record['availability'] = ('No files' if not files else 'Available' if present == len(files)
-                                      else 'Some files missing' if present else 'Missing')
-            records.append(record)
+            records.append(_result_with_availability(root, json.loads(path.read_text(encoding='utf-8-sig'))))
         except (OSError, ValueError, TypeError) as exc:
             logger.warning('Unreadable export result %s: %s', path, exc)
-    legacy_path = root / 'syn' / 'data_syn_bike_export_manifest.json'
-    if legacy_path.is_file():
+    for value in _history_records(root / 'syn' / 'data_syn_bike_export_manifest.json'):
         try:
-            legacy = json.loads(legacy_path.read_text(encoding='utf-8')).get('records', {})
-            for record in legacy.values():
-                row = {**record, 'format': 'data_syn_bike', 'legacy': True}
-                row['files'] = [f['path'] for f in row.get('files', []) if isinstance(f, dict) and f.get('path')]
-                present = sum(export_file_path(root, name).is_file() for name in row['files'])
-                row['availability'] = 'Available' if row['files'] and present == len(row['files']) else 'Missing'
-                records.append(row)
+            row = {**value, 'format': 'data_syn_bike', 'legacy': True}
+            row['files'] = [f['path'] for f in row.get('files', []) if isinstance(f, Mapping) and f.get('path')]
+            if row.get('settings_path') and row['settings_path'] not in row['files']:
+                row['files'].append(row['settings_path'])
+            records.append(_result_with_availability(root, row))
         except (OSError, ValueError, TypeError) as exc:
-            logger.warning('Unreadable historical syn results: %s', exc)
-    state_path = root / 'library' / 'import_agent_state_v1.json'
-    if state_path.is_file():
-        try:
-            state = json.loads(state_path.read_text(encoding='utf-8')).get('records', {})
-            known = {(r.get('run_id'), r.get('session_id'), r.get('format')) for r in records}
-            known_attempts = {r.get('attempt_id') for r in records if r.get('attempt_id')}
-            for session in state.values():
-                run_id, session_id = session.get('run_id'), session.get('session_id')
-                if not run_id or not session_id:
-                    continue
-                # State is a secondary witness when durable result persistence
-                # failed. Never invent success from an output filename.
-                for result in session.get('exports', []):
-                    if result.get('attempt_id') not in known_attempts:
-                        row = dict(result)
-                        files = row.get('files', [])
-                        present = sum(export_file_path(root, name).is_file() for name in files)
-                        row['availability'] = 'Available' if files and present == len(files) else 'Some files missing' if present else 'Missing' if files else 'No files'
-                        records.append(row)
-                        known.add((run_id, session_id, row['format']))
-                if 'exports' not in session and not any(r == run_id and s == session_id for r, s, _ in known):
-                    records.append({'run_id': run_id, 'session_id': session_id, 'format': 'unknown',
-                                    'status': 'unknown', 'analysis_status': session.get('status', 'unknown'),
-                                    'recording': Path(session.get('archive_path', session_id)).name,
-                                    'updated_at': session.get('updated_at', ''), 'files': [], 'availability': 'Unknown',
-                                    'diagnostics': ['No recorded export history is available.']})
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-            logger.warning('Unreadable historical import state: %s', exc)
-    return sorted(records, key=lambda r: r.get('updated_at', ''), reverse=True)
+            logger.warning('Unreadable historical syn result: %s', exc)
+    known_sessions = {(r['run_id'], r['session_id']) for r in records}
+    known_attempts = {r.get('attempt_id') for r in records if r.get('attempt_id')}
+    for session in _history_records(root / 'library' / 'import_agent_state_v1.json'):
+        run_id, session_id = session.get('run_id'), session.get('session_id')
+        if not isinstance(run_id, str) or not isinstance(session_id, str) or not run_id or not session_id:
+            continue
+        # State is a secondary witness when result persistence failed. Never
+        # invent success from an output filename or processing success alone.
+        outcomes = session.get('exports', [])
+        if not isinstance(outcomes, list):
+            outcomes = []
+        for outcome in outcomes:
+            try:
+                row = _result_with_availability(root, outcome)
+                if row.get('attempt_id') not in known_attempts:
+                    records.append(row)
+                    known_sessions.add((run_id, session_id))
+                    known_attempts.add(row.get('attempt_id'))
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning('Unreadable export result in import state: %s', exc)
+        if 'exports' not in session and (run_id, session_id) not in known_sessions:
+            records.append({'run_id': run_id, 'session_id': session_id, 'format': 'unknown',
+                            'status': 'unknown', 'analysis_status': session.get('status', 'unknown'),
+                            'recording': Path(str(session.get('archive_path') or session_id)).name,
+                            'updated_at': str(session.get('updated_at') or ''), 'files': [], 'availability': 'Unknown',
+                            'diagnostics': ['No recorded export history is available.']})
+    return sorted(records, key=lambda r: r['updated_at'], reverse=True)

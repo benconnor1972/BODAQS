@@ -6,7 +6,7 @@ configuration or later suspension analysis fails.
 
 **Blocked by:** 04 — Configure and generate faithful BDQ stream CSV exports.
 
-**Status:** Implemented locally; verification/review in progress; not published.
+**Status:** Implemented and reviewed locally; source and frozen syn/CSV verification passed; not published.
 
 - [ ] Resolve the recording's identity and capture its export settings early
       enough for raw conversion to be independent of later analysis prerequisites.

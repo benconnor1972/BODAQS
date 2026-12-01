@@ -6,7 +6,7 @@ the JSON needed to interpret and audit them.
 
 **Blocked by:** 02 — Configure and generate syn through generic export settings.
 
-**Status:** Implemented locally; verification/review in progress; not published.
+**Status:** Implemented and reviewed locally; source and frozen syn/CSV verification passed; not published.
 
 - [ ] The CSV panel defaults to All recorded streams. Explicit selection offers
       keys seen in the library and entry of additional keys; Save/Cancel and

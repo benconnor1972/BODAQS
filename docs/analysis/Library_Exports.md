@@ -24,7 +24,7 @@ counts. **Exclude inactive periods** defaults on; **Separate activities**
 defaults off. Genuine timing gaps and invalid suspension intervals split files
 independently of activity selection. JSON metadata retains source time offsets;
 the accompanying `import_settings.txt` explains the receiving application's
-travel and geometry settings. GPS is included where available.
+travel, geometry and inferred sampling-frequency settings. GPS is included where available.
 
 One present suspension end can be exported. The six-column receiving format
 requires placeholders for the absent end; warnings identify those zero values
@@ -41,7 +41,8 @@ analysis. It is not an export of processed signals or events. Non-BDQ inputs
 receive **Not applicable** for this format.
 
 The default includes all recorded streams, including future streams. Alternatively
-turn off **All recorded streams** and enter explicit comma-separated stream keys.
+turn off **All recorded streams** and choose known streams or enter explicit
+comma-separated stream keys.
 The editor lists keys observed in previous exports and accepts additional keys.
 Absent selected keys produce warnings; they do not fail processing.
 

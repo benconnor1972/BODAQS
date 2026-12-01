@@ -163,7 +163,7 @@ def test_results_read_legacy_manifest_and_missing_history_without_catalog(tmp_pa
     (tmp_path / 'syn/old.csv').write_text('old output')
     (tmp_path / 'syn/data_syn_bike_export_manifest.json').write_text(json.dumps({'records': {
         'old/session': {'format': 'data_syn_bike', 'run_id': 'old', 'session_id': 'session', 'status': 'succeeded',
-                        'files': [{'path': str(tmp_path / 'syn/old.csv')}]}}}))
+                        'files': [{'path': str(tmp_path / 'syn/old.csv')}, {'path': 'syn/gone.csv'}]}}}))
     (tmp_path / 'library').mkdir()
     (tmp_path / 'library/import_agent_state_v1.json').write_text(json.dumps({'records': {
         'key1': {'run_id': 'old', 'session_id': 'session', 'status': 'succeeded'},
@@ -171,7 +171,7 @@ def test_results_read_legacy_manifest_and_missing_history_without_catalog(tmp_pa
     results = read_export_results(tmp_path)
     assert len(results) == 2
     by_run = {r['run_id']: r for r in results}
-    assert by_run['old']['availability'] == 'Available'
+    assert by_run['old']['availability'] == 'Some files missing'
     assert by_run['other']['status'] == 'unknown'
     assert not (tmp_path / 'library/catalog').exists()
 
@@ -225,3 +225,92 @@ def test_library_metadata_is_authoritative_over_cached_syn_enablement(tmp_path):
     config = load_import_agent_app_config(path)
     assert config.libraries[0].data_syn_bike_export_enabled is False
     assert not check_import_agent_workspace_sync(config).has_syncable_changes
+
+
+def test_results_skip_malformed_records_without_hiding_valid_results(tmp_path):
+    from bodaqs_analysis.library_exports import generate_exports, read_export_results
+    source = tmp_path / 'ride.bdq'
+    source.write_bytes(_bdq_v2_bytes())
+    generate_exports(tmp_path, {'csv': {'enabled': True}}, phase='recorded', source=source,
+                     input_kind='bdq', run_id='run', session_id='ride')
+    for index, value in enumerate([None, [], {'files': []}, {'format': 'csv', 'files': None},
+            {'format': 'csv', 'run_id': 'run', 'session_id': 'bad', 'files': [], 'attempt_id': []}]):
+        (tmp_path / f'exports/results/run/ride/broken{index}.json').write_text(json.dumps(value))
+    (tmp_path / 'exports/results/run/ride/nullable.json').write_text(json.dumps({
+        'format': 'csv', 'run_id': 'run', 'session_id': 'nullable', 'files': [],
+        'analysis_status': None, 'analysis_error': 42, 'persistence_error': {'code': 5},
+        'warnings': None, 'diagnostics': None, 'streams': None}))
+    results = read_export_results(tmp_path)
+    assert len(results) == 2
+    by_session = {r['session_id']: r for r in results}
+    assert by_session['ride']['status'] == 'succeeded'
+    assert by_session['nullable']['analysis_status'] == 'unknown'
+    assert by_session['nullable']['analysis_error'] == '42'
+
+
+def test_syn_written_metadata_retains_original_segment_time_offsets(tmp_path):
+    from bodaqs_analysis.library_exports import generate_exports
+    session = {'df': pd.DataFrame({'time_s': [0., .01, 1., 1.01],
+        'front_wheel_disp_dom_wheel [mm]': [0, 50, 100, 150]})}
+    result = generate_exports(tmp_path, {'data_syn_bike': {'enabled': True,
+        'raw_full_scale_by_end': {'front': 200}}}, phase='processed', source=tmp_path / 'ride.bdq',
+        input_kind='bdq', run_id='run', session_id='ride', session=session)[0]
+    assert result['status'] == 'succeeded'
+    metadata = json.loads((tmp_path / 'exports/syn/run/ride/metadata.json').read_text())
+    assert [f['metadata']['source_region']['start_time_s'] for f in metadata['files']] == [0., 1.]
+    assert metadata['settings']['sample_rate_hz'] == pytest.approx(100.)
+
+
+def test_syn_helper_uses_the_same_scale_as_the_counts(tmp_path):
+    from bodaqs_analysis.library_exports import generate_exports
+    session = {'df': pd.DataFrame({'time_s': [0., .01], 'front_wheel_disp_dom_wheel [mm]': [0, 50]})}
+    profile = {'normalization_ranges': [{'signal': {'end': 'front', 'quantity': 'disp', 'domain': 'wheel', 'unit': 'mm'}, 'full_range': 200}]}
+    generate_exports(tmp_path, {'data_syn_bike': {'enabled': True, 'raw_full_scale_by_end': {'front': 100}}},
+                     phase='processed', source=tmp_path / 'ride.bdq', input_kind='bdq', run_id='run',
+                     session_id='ride', session=session, bike_profile=profile)
+    metadata = json.loads((tmp_path / 'exports/syn/run/ride/metadata.json').read_text())
+    assert metadata['settings']['front_normalization_range_mm'] == 100
+    data = pd.read_csv(next((tmp_path / 'exports/syn/run/ride').glob('*.csv')), header=None)
+    assert data.iloc[1, 1] == 2048
+
+
+@pytest.mark.parametrize('invalid_profile', [True, False])
+def test_distinct_bdqs_with_same_recording_id_retain_csv_and_canonical_identity(tmp_path, invalid_profile):
+    from test_import_agent import _prepare_source, _write_bdq_input, _set_old_mtime
+    from bodaqs_analysis.import_agent import run_sources_once
+    from bodaqs_analysis.library_exports import read_export_results
+    root = tmp_path / 'library'
+    source = _prepare_source(tmp_path, 'source_a', root)
+    save_export_settings(root, {'csv': {'enabled': True}})
+    for name, values in [('a.bdq', (1., 2., 3.)), ('b.bdq', (4., 5., 6.))]:
+        ride = _write_bdq_input(source / 'inbox', stem='same', front_values=values)
+        ride = ride.rename(ride.with_name(name))
+        _set_old_mtime(ride)
+    if invalid_profile:
+        (source / 'bike/import_agent_test_bike.json').write_text('{}')
+    report = run_sources_once([source])
+    assert report['totals']['failed' if invalid_profile else 'imported'] == 2
+    results = read_export_results(root)
+    assert [r['status'] for r in results] == ['succeeded', 'succeeded']
+    assert {r['session_id'] for r in results} == {'a', 'b'}
+    assert len(list(root.glob('exports/csv/*/*/*.csv'))) == 2
+    outcome_key = 'failed' if invalid_profile else 'imported'
+    processed = report['sources'][0][outcome_key]
+    assert {(r['run_id'], r['session_id']) for r in processed} == {(r['run_id'], r['session_id']) for r in results}
+    for path in root.glob('exports/csv/*/*/metadata.json'):
+        assert json.loads(path.read_text())['metadata']['recording_id'] == 'same'
+
+
+def test_import_progress_exposes_each_export_outcome_to_activity_log(tmp_path):
+    from test_import_agent import _prepare_source, _write_bdq_input, _set_old_mtime
+    from bodaqs_analysis.import_agent import run_sources_once
+    root = tmp_path / 'library'
+    source = _prepare_source(tmp_path, 'source_a', root)
+    save_export_settings(root, {'csv': {'enabled': True}, 'byb': {'enabled': True}})
+    ride = _write_bdq_input(source / 'inbox', stem='ride')
+    _set_old_mtime(ride)
+    progress = []
+    report = run_sources_once([source], progress_callback=progress.append)
+    assert report['totals']['imported'] == 1
+    outcomes = [p['export_result'] for p in progress if p['event'] == 'export_completed']
+    assert {r['format']: r['status'] for r in outcomes} == {'csv': 'succeeded', 'byb': 'failed'}
