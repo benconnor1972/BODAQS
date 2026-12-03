@@ -334,6 +334,15 @@ static bool correlated(const Exchange& exchange,const BodaqsControlWrapped& repl
       (r.opcode==q.record.opcode || r.opcode==BODAQS_CONTROL_ERROR) &&
       (q.record.opcode==0x28 || r.transfer==q.record.transfer);
 }
+static bool abandonObservationTimeout(uint8_t n,bool protectedLane,uint8_t reason) {
+  auto& p=peers[n];
+  if(protectedLane || reason!=26 || !p.observing || p.intent.action!=Action::Snapshot ||
+     !p.recording || !p.leased || due(millis(),p.leaseDeadline)) return false;
+  // Match the local optional-observation deadline: abandon this health read,
+  // without publishing a participant failure or touching its protected renewal.
+  p.observing=false;p.ordinary.pending=false;p.phase=Phase::Idle;
+  return true;
+}
 static void accept(uint8_t n,bool protectedLane,const BodaqsControlWrapped& wrapped) {
   auto& p=peers[n];auto& x=protectedLane?p.protectedLane:p.ordinary;
   if(!correlated(x,wrapped)) return;
@@ -349,6 +358,7 @@ static void accept(uint8_t n,bool protectedLane,const BodaqsControlWrapped& wrap
     }
     if(r.data[0]!=BODAQS_CONTROL_REJECTED && (r.data[1]==7 || r.data[1]==10 || r.data[1]==26)) {
       if(uncertainStop(n,r.data[1]) || (protectedLane && retryRenewal(n))) return;
+      if(abandonObservationTimeout(n,protectedLane,r.data[1])) return;
     }
     fail(n,r.data[0]==BODAQS_CONTROL_UNCERTAIN?Result::Uncertain:Result::Rejected,r.data[1]);return;
   }
@@ -356,6 +366,9 @@ static void accept(uint8_t n,bool protectedLane,const BodaqsControlWrapped& wrap
       q.record.opcode!=0x26 && q.record.opcode!=0x27 && q.record.opcode!=0x28 && q.record.opcode!=7)) {
     if((r.data[1]==7 || r.data[1]==10 || r.data[1]==26) && uncertainStop(n,r.data[1])) return;
     if(protectedLane && (r.data[1]==7 || r.data[1]==10 || r.data[1]==20 || r.data[1]==26) && retryRenewal(n)) return;
+    if(r.data_length==24 && r.data[0]==1 && r.data[3]==q.record.opcode &&
+       bodaqs_control_get_u32(r.data+4)==q.record.operation &&
+       abandonObservationTimeout(n,protectedLane,r.data[1])) return;
     if(p.recording && (r.data[1]==4 || r.data[1]==27 || r.data[1]==29 || protectedLane)) {
       exclude(n,r.data[1]);return;
     }

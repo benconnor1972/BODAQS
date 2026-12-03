@@ -22,6 +22,11 @@ def main():
     fixture = fixture.replace("// PRODUCTION_MANAGER", manager)
     client = (root / "src/AcquisitionControl.cpp").read_text().replace('#include <Arduino.h>', '')
     fixture += "\n" + client
+    assert fixture.count("int main(int argc,char** argv) {")==1
+    fixture = fixture.replace("int main(int argc,char** argv) {",
+        "static void testOptionalObservationTimeouts();\nint main(int argc,char** argv) {\n"
+        " if(argc==1) testOptionalObservationTimeouts();")
+    fixture += "\n" + (root / "test/acquisition_optional_observation_fixture.cpp").read_text()
     protocol = root / "can-fd/common/protocol"
     sources = [*protocol.glob("bodaqs_control*.c"), protocol/"bodaqs_imu_disabled.c", protocol/"bodaqs_master_service.c", protocol/"bodaqs_master_protocol.c"]
     sources += [root/"src"/name for name in ("CanMasterProtocol.cpp", "SensorAssignment.cpp", "SensorParams.cpp", "Lsm6dso32xConfig.cpp")]

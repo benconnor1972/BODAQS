@@ -1,11 +1,12 @@
 #pragma once
 #include "ConfigManager.h"
+#include <atomic>
 
-// Synchronous idle editor. Existing ParamPacks alias shared storage; retain all
-// saved sensor state until persistence succeeds. Never retain across loop turns.
+// Idle editor. ParamPacks alias shared storage; snapshot until persistence succeeds.
+// Web edits transfer the snapshot to a main-loop apply job after replying.
 class SensorConfigEdit {
 public:
-  enum class Result { Applied, Locked, Invalid, SaveFailed, SavedNotApplied };
+  enum class Result { Applied, Locked, Invalid, SaveFailed, SavedNotApplied, Queued };
   SensorConfigEdit();
   ~SensorConfigEdit();
   SensorConfigEdit(const SensorConfigEdit&) = delete;
@@ -15,10 +16,19 @@ public:
   static bool migrateLegacyRemoteImu(SensorSpec& spec, const char* type,
       const char* profile, char* error, size_t capacity);
   bool ready() const { return state_ != nullptr; }
-  Result commit(const LoggerConfig& config, char* error, size_t capacity);
+  Result commit(const LoggerConfig& config, char* error, size_t capacity, bool deferRuntime = false);
+  static bool applicationPending();
+  static const char* applicationError();
+  // Main-loop owner only: advance at most one hardware initialization per turn.
+  static void serviceApplication();
 private:
   void restoreLocalRuntimeMutes_();
   struct State;
+  static State* deferredState_;
+  static std::atomic<bool> deferredPending_;
+  static char applicationError_[160];
+  static void finishApplication_(const char* error);
+  static void restoreRuntimeMutes_(const State& state);
   State* state_ = nullptr;
   bool saved_ = false;
 };

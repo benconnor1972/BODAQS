@@ -18,6 +18,7 @@
 #include "ButtonBindingTable.h"
 #include "Sensor.h"
 #include "SensorManager.h"
+#include "SensorConfigEdit.h"
 #include "AnalogPotSensor.h"
 #include "DebugLog.h"
 #include "MenuSystem.h"
@@ -488,6 +489,7 @@ void loop() {
   UploadModeManager::loop();
   StorageManager_loop();       
   WebServerManager::loop();
+  SensorConfigEdit::serviceApplication();
   LoggingManager::loop();
   CanMasterManager::loop();
   UI::loop();

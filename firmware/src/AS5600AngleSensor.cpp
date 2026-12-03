@@ -1,3 +1,4 @@
+#include "I2CServiceProbe.h"
 #include "StartupLog.h"
 #include "AS5600AngleSensor.h"
 #include "RotaryRecordingDescriptor.h"
@@ -677,6 +678,9 @@ bool AS5600AngleSensor::probe_() const {
 }
 
 bool AS5600AngleSensor::readRegBytesLocked_(uint8_t reg, uint8_t* out, uint8_t len) const {
+#if BODAQS_I2C_SERVICE_PROBE
+  I2CServiceProbe::Scope probe(m_busIndex,I2CServiceProbe::Driver);
+#endif
   I2CTransferPriorityScope transferPriority;
   if (!m_wire) {
     setRuntimeFailure_(SensorRuntimeFailureStage::BusUnavailable);
@@ -766,6 +770,9 @@ bool AS5600AngleSensor::readRawAngleBytesLocked_(uint8_t* out) const {
   I2CTransferPriorityScope transferPriority;
   if (!out) return false;
   if (m_readMode == I2CReadMode::RepeatedStart && m_rawAnglePointerPrimed) {
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::Scope probe(m_busIndex,I2CServiceProbe::Driver);
+#endif
     ++m_runtimeDiagnostics.fastReadAttempts;
     const size_t got = m_wire->requestFrom((int)m_i2cAddr, 2);
     if (got == 2) {
@@ -780,6 +787,9 @@ bool AS5600AngleSensor::readRawAngleBytesLocked_(uint8_t* out) const {
     }
     while (m_wire->available() > 0) (void)m_wire->read();
     ++m_runtimeDiagnostics.fastReadFallbacks;
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::fallback(m_busIndex);
+#endif
     m_rawAnglePointerPrimed = false;
   }
 
@@ -841,7 +851,9 @@ bool AS5600AngleSensor::readOutputBlock_(OutputSample& out) const {
       durationUs > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(durationUs));
   m_lastRawAcquiredUs = startedUs + (durationUs / 2u);
   if (!ok) return false;
-
+#if BODAQS_I2C_SERVICE_PROBE
+  I2CServiceProbe::rawCompleted(m_busIndex);
+#endif
   out.angle = decode12_(bytes[0], bytes[1]);
   return true;
 }
@@ -1263,6 +1275,9 @@ int AS5600AngleSensor::readRawAngleOnce_() const {
 
   uint16_t raw = 0;
   for (uint8_t attempt = 0; attempt < 3; ++attempt) {
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::attempt(m_busIndex,attempt!=0);
+#endif
     if (readRawAngle_(raw)) {
       maybeRefreshDeviceConfig_();
       return int(raw);
@@ -1409,6 +1424,9 @@ bool AS5600AngleSensor::acquireAsyncSample_() const {
 #endif
   publishAsyncSnapshot_(snapshot);
   enqueueBdqV2Record_(snapshot);
+#if BODAQS_I2C_SERVICE_PROBE
+  I2CServiceProbe::published(m_busIndex);
+#endif
   return snapshot.readOk;
 }
 

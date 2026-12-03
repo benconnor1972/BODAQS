@@ -45,7 +45,7 @@ def main():
             "static bool commitSensorEdit_(", "static OutputMode loggerSupportedOutputMode_(",
             "static OutputMode parseLoggerOutputMode_(", "static const char* defaultNamePrefix_(",
             "static String uniqueSensorName_(", "static bool analogInputConfigured_(")) +
-        "\nvoid post(WebServer& srv) {\n" + body + "\n}\n}\n")
+        "\nvoid postRequest(WebServer& srv) {\n" + body + "\n}\n}\n")
     with tempfile.TemporaryDirectory(prefix="bodaqs-sensor-edit-") as temp:
         cpp, exe = Path(temp) / "runtime.cpp", Path(temp) / "runtime.exe"
         cpp.write_text(fixture, encoding="utf-8")

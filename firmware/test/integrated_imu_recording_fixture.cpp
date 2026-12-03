@@ -4,6 +4,8 @@
 #include "BdqV2Writer.h"
 #include "BdqV2StreamQueue.h"
 #include <atomic>
+// This fixture models an idle configuration; pending edits are tested separately.
+namespace SensorConfigEdit { bool applicationPending() { return false; } }
 #include <thread>
 #include <fstream>
 #include <string>
@@ -154,7 +156,7 @@ void StorageManager_setSampleRate(uint16_t){}
 bool StorageManager_usesIndependentStreams(){return true;}
 bool StorageManager_canAcceptSample(){return true;}
 bool sampleOnce_(bool){return false;}
-struct Allocation {size_t primaryQueueBytes=0,workspaceBytes=4096,outputBufferBytes=0,catalogPeakBytes=0,primaryColumnsPeakBytes=0,metadataPayloadBytes=0,staticStateBytes=0,storageTaskStackBytes=0;};
+struct Allocation {size_t primaryQueueBytes=0,workspaceBytes=4096,outputBufferBytes=0,catalogPeakBytes=0,descriptorBytes=0,primaryColumnsPeakBytes=0,metadataPayloadBytes=0,staticStateBytes=0,storageTaskStackBytes=0;};
 Allocation StorageManager_recordingAllocation(){return {};}
 // PRODUCTION_LOGGING
 

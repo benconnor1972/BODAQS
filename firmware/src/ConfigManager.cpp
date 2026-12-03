@@ -4,9 +4,14 @@
 #include <vector>
 #include "SensorConfigEdit.h"
 #include "SensorManager.h"
+#include "AnalogInputManager.h"
+#include "CanMasterManager.h"
 #include "LoggingManager.h"
 #include "UploadModeManager.h"
 #include <new>
+#if defined(BODAQS_ESP32S3_MINI_N4R2)
+#include <esp_heap_caps.h>
+#endif
 #include "SensorParams.h"
 #include "SensorTypes.h"
 #include "Rates.h"
@@ -35,7 +40,35 @@ namespace {
   static char       g_cfgName[32] = "loggercfg";
   static SensorSpec g_specs[MAX_SENSORS];
   static std::vector<String> g_typeTokens(MAX_SENSORS); // idle config text; keep out of constrained static DRAM
+  // Stable backing for every ParamPack. Allocate after PSRAM startup and keep
+  // it for the entire boot, including reloads and staged edit rollback.
+#if defined(BODAQS_ESP32S3_MINI_N4R2)
+  static ParamStore* g_stores = nullptr;
+#else
   static ParamStore g_stores[MAX_SENSORS];
+#endif
+  static bool paramStoresReady_() {
+#if defined(BODAQS_ESP32S3_MINI_N4R2)
+    return g_stores != nullptr;
+#else
+    return true;
+#endif
+  }
+  static bool reserveParamStores_() {
+#if defined(BODAQS_ESP32S3_MINI_N4R2)
+    if (g_stores) return true;
+    constexpr size_t bytes = sizeof(ParamStore) * MAX_SENSORS;
+    void* memory = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!memory) {
+      CFG_LOGE("parameter PSRAM allocation failed bytes=%u; configuration unavailable\n", unsigned(bytes));
+      return false; // Preserve the file; do not consume the network/DMA heap.
+    }
+    g_stores = static_cast<ParamStore*>(memory);
+    for (uint8_t i = 0; i < MAX_SENSORS; ++i) new (&g_stores[i]) ParamStore();
+    CFG_LOGI("parameter storage location=psram bytes=%u\n", unsigned(bytes));
+#endif
+    return true;
+  }
   static uint8_t    g_specCount = 0;
   static uint8_t    g_expectedCount = 0;
   static LoggerConfig s_cfg;
@@ -296,7 +329,7 @@ namespace {
 
   // ensure a spec slot exists, default it, and bind its ParamPack to its own store
   static SensorSpec* ensureSpec(uint8_t idx) {
-    if (idx >= MAX_SENSORS) return nullptr;
+    if (!paramStoresReady_() || idx >= MAX_SENSORS) return nullptr;
     if (idx >= g_specCount) {
       SensorSpec& s = g_specs[idx];
       memset(&s, 0, sizeof(s));
@@ -312,7 +345,7 @@ namespace {
 
   // route a K/V into the correct sensor's store
   static void storeKV(uint8_t idx, const char* key, const char* val) {
-    if (idx < MAX_SENSORS) g_stores[idx].set(key, val);
+    if (paramStoresReady_() && idx < MAX_SENSORS) g_stores[idx].set(key, val);
   }
 
   static CalModeMask parseCalAllowedCSV(const char* csv) {
@@ -405,12 +438,20 @@ struct SensorConfigEdit::State {
   Calibration calibrations[MAX_SENSORS];
   CalModeMask allowed[MAX_SENSORS];
   uint8_t count;
+  uint8_t applicationStage = 0, nextSensor = 0;
   bool haveRuntimeMute[MAX_SENSORS] = {};
   bool runtimeMuted[MAX_SENSORS] = {};
 };
 
+SensorConfigEdit::State* SensorConfigEdit::deferredState_ = nullptr;
+std::atomic<bool> SensorConfigEdit::deferredPending_{false};
+char SensorConfigEdit::applicationError_[160] = {};
+bool SensorConfigEdit::applicationPending() { return deferredPending_.load(std::memory_order_acquire); }
+const char* SensorConfigEdit::applicationError() { return applicationError_; }
+
 SensorConfigEdit::SensorConfigEdit() {
-  if (LoggingManager::configurationLocked() || UploadModeManager::isActive()) return;
+  if (!paramStoresReady_()) return;
+  if (applicationPending() || LoggingManager::configurationLocked() || UploadModeManager::isActive()) return;
   state_ = new (std::nothrow) State;
   if (!state_) return;
   state_->config = s_cfg;
@@ -436,10 +477,12 @@ SensorConfigEdit::SensorConfigEdit() {
   }
 }
 
-void SensorConfigEdit::restoreLocalRuntimeMutes_() {
-  for (uint8_t i = 0; i < state_->count; ++i) {
-    if (!state_->haveRuntimeMute[i]) continue;
-    const SensorSpec& previous = state_->specs[i];
+void SensorConfigEdit::restoreLocalRuntimeMutes_() { restoreRuntimeMutes_(*state_); }
+
+void SensorConfigEdit::restoreRuntimeMutes_(const State& state) {
+  for (uint8_t i = 0; i < state.count; ++i) {
+    if (!state.haveRuntimeMute[i]) continue;
+    const SensorSpec& previous = state.specs[i];
     const int8_t index = s_cfg.findSensorByName(previous.name);
     if (index < 0) continue;
     const SensorSpec& current = s_cfg.sensors[index];
@@ -449,8 +492,49 @@ void SensorConfigEdit::restoreLocalRuntimeMutes_() {
         current.type != previous.type || current.mutedDefault != previous.mutedDefault) continue;
     for (uint8_t j = 0; j < SensorManager::count(); ++j) {
       Sensor* live = SensorManager::get(j);
-      if (live && !strcasecmp(live->name(), current.name)) live->setMuted(state_->runtimeMuted[i]);
+      if (live && !strcasecmp(live->name(), current.name)) live->setMuted(state.runtimeMuted[i]);
     }
+  }
+}
+
+void SensorConfigEdit::finishApplication_(const char* error) {
+  snprintf(applicationError_,sizeof(applicationError_),"%s",error?error:"");
+  delete deferredState_;deferredState_=nullptr;
+  deferredPending_.store(false,std::memory_order_release);
+  if(applicationError_[0]) CFG_LOGW("configuration saved but not applied: %s\n",applicationError_);
+  else CFG_LOGI("sensor configuration applied\n");
+  LoggingManager::refreshConfigurationStatus();
+}
+
+void SensorConfigEdit::serviceApplication() {
+  if(!applicationPending()) return;
+  // The same loop owns HTTP/buttons and this job. A background task must not
+  // destroy sensors while another owner serves a preview or starts recording.
+  if(LoggingManager::isRunning() || LoggingManager::isStarting() || UploadModeManager::isActive()) return;
+  auto& state=*deferredState_;
+  const auto& config=ConfigManager::get();
+  switch(state.applicationStage) {
+    case 0: {
+      char error[160] = {};
+      if(!SensorManager::shutdownSensors(error,sizeof(error))) {
+        finishApplication_(error[0]?error:"Sensor shutdown failed; recording remains blocked");return;
+      }
+      ++state.applicationStage;return;
+    }
+    case 1: SensorManager::buildSensorsFromConfig(config);++state.applicationStage;return;
+    case 2: SensorManager::applyConfig(config);++state.applicationStage;return;
+    case 3:
+      while(state.nextSensor<MAX_SENSORS) {
+        Sensor* sensor=SensorManager::getConfiguredSensor(state.nextSensor++);
+        if(sensor) {sensor->begin();return;}
+      }
+      ++state.applicationStage;return;
+    default:
+      SensorManager::discoverHardware(SensorManager::DiscoveryReason::ConfigurationChanged);
+      restoreRuntimeMutes_(state);
+      CanMasterManager::scheduleConfigurationReconciliation();
+      StorageManager_setSampleRate(AnalogInputManager::configureFromConfig(config,config.sampleRateHz));
+      finishApplication_(nullptr);return;
   }
 }
 
@@ -536,6 +620,7 @@ void ConfigManager::begin(const char* filename) {
 
   g_specCount = 0;
   g_expectedCount = 0;
+  if (!reserveParamStores_()) return;
 
   for (uint8_t i = 0; i < MAX_SENSORS; ++i) {
     g_stores[i].clear();
@@ -553,6 +638,9 @@ void ConfigManager::begin(const char* filename) {
 
 
 String ConfigManager::configurationBlocker() {
+  if (!paramStoresReady_()) return "Configuration parameter memory unavailable";
+  if(SensorConfigEdit::applicationPending()) return "Applying saved sensor configuration";
+  if(SensorConfigEdit::applicationError()[0]) return String("Saved configuration not applied: ")+SensorConfigEdit::applicationError();
 #if BODAQS_PRODUCTION_RECORDING
   if(migrationPending()) return "Review and accept production migration";
   for(uint8_t index=0;index<g_specCount;++index) {
@@ -567,7 +655,7 @@ String ConfigManager::configurationBlocker() {
   return "";
 }
 bool ConfigManager::configurationMutable() {
-  return !LoggingManager::configurationLocked() && !UploadModeManager::isActive() && !migrationPending();
+  return paramStoresReady_() && !LoggingManager::configurationLocked() && !UploadModeManager::isActive() && !migrationPending();
 }
 bool ConfigManager::migrationPending() {
 #if BODAQS_PRODUCTION_RECORDING
@@ -586,6 +674,7 @@ String ConfigManager::sensorTypeKey(uint8_t index) {
 }
 ConfigManager::MigrationAcceptance ConfigManager::acceptMigrationConfiguration(const char* revision,char* error,size_t capacity) {
   auto fail=[&](const char* detail) { if(error && capacity) snprintf(error,capacity,"%s",detail); return MigrationAcceptance::Rejected; };
+  if (!paramStoresReady_()) return fail("Configuration parameter memory unavailable");
   if(LoggingManager::configurationLocked() || UploadModeManager::isActive()) return fail("Recording or upload owns configuration");
 #if !BODAQS_PRODUCTION_RECORDING
   (void)revision; return fail("No migration pending");
@@ -920,6 +1009,7 @@ void ConfigManager::setWifiMode(WiFiMode mode, bool persist) {
 }
 
 bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
+  if (!paramStoresReady_()) return false;
   // strip comments (# ...)
   char* hash = strchr(line, '#');
   if (hash) *hash = '\0';
@@ -1171,6 +1261,7 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
 }
 
 bool ConfigManager::load(LoggerConfig& cfg) {
+  if (!reserveParamStores_()) return false;
   CFG_LOGI("Load: starting\n");
 
   g_bindingDefCount = 0;
@@ -1360,6 +1451,8 @@ bool ConfigManager::reload() {
 }
 
 bool ConfigManager::save(const LoggerConfig& cfg) {
+  if (!paramStoresReady_()) return false;
+  if(SensorConfigEdit::applicationPending()) return false;
 #if BODAQS_PRODUCTION_RECORDING
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
 #endif
@@ -1606,6 +1699,7 @@ auto kv_indexed_i = [&](const char* prefix, unsigned idx, const char* key, int v
 
 
 void ConfigManager::print(const LoggerConfig& cfg) {
+  if (!paramStoresReady_()) { CFG_LOGW("parameter storage unavailable\n"); return; }
   LOGI("[CFG] --- current config ---\n");
   LOGI("loggerName=%s\n", cfg.loggerName);
   LOGI("loggerId=%s\n", ConfigManager::loggerId(cfg).c_str());
@@ -1673,7 +1767,7 @@ void ConfigManager::print(const LoggerConfig& cfg) {
 
 // ---- Safe accessors used by SensorManager ----
 static const char* lookupKV_(uint8_t idx, const char* key) {
-  if (idx >= g_specCount || !key || !*key) return nullptr;
+  if (!paramStoresReady_() || idx >= g_specCount || !key || !*key) return nullptr;
   const ParamStore& st = g_stores[idx];
   if (st.count == 0) return nullptr;
   for (uint8_t i = 0; i < st.count; ++i) {
@@ -1955,6 +2049,7 @@ bool ConfigManager::setSensorHeaderByIndex(uint8_t index, const SensorSpec& sp) 
 }
 
 bool ConfigManager::appendSensor(SensorType type, const char* name) {
+  if (!paramStoresReady_()) return false;
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
   if (g_specCount >= MAX_SENSORS) return false;
   if (!SensorRegistry::lookup(type)) return false;
@@ -2044,7 +2139,7 @@ uint8_t LoggerConfig::sensorCount() const {
 }
 
 bool LoggerConfig::getSensorSpec(uint8_t i, SensorSpec& out) const {
-  if (i >= sensorN) return false;
+  if (!paramStoresReady_() || i >= MAX_SENSORS || i >= sensorN) return false;
   out = sensors[i];
   out.params.bind(&g_stores[i]);   // make the copy's ParamPack view the correct store
   return true;

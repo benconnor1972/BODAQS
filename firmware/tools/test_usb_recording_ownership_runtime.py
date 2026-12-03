@@ -28,6 +28,10 @@ def main():
 #include "UsbUploadSession.h"
 #include "UploadModeManager.h"
 #define ESP32 1
+struct SensorConfigEdit {
+ inline static bool pending=false;
+ static bool applicationPending(){return pending;}
+};
 RecordingLifecycle s_lifecycle;
 bool handoff=false,ioPending=false,loggingActive=false,s_sdMounted=true;
 bool StorageManager_recordingIoPending(){return ioPending;}
@@ -96,6 +100,10 @@ int main(){
  s_lifecycle.publish(RecordingLifecycle::State::Completed);
  ioPending=true;assert(!UploadModeManager::enter());
  assert(!StorageManager_requestExternalAccess());
+ ioPending=false;SensorConfigEdit::pending=true;
+ assert(!UploadModeManager::canEnter() && !UploadModeManager::enter());
+ assert(!StorageManager_requestExternalAccess());
+ SensorConfigEdit::pending=false;
  ioPending=false;handoff=true;assert(!UploadModeManager::enter());
  handoff=false;assert(UploadModeManager::canEnter());
  {

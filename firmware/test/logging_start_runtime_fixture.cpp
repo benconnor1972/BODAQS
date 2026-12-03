@@ -15,6 +15,11 @@
 #include <cassert>
 #include "RecordingLifecycle.h"
 #include "CpuOccupancy.h"
+struct SensorConfigEdit {
+  inline static bool pending=false;
+  static bool applicationPending() {return pending;}
+  static const char* applicationError() {return "";}
+};
 
 #define TRACE(...) do {} while (0)
 #define LOGGING_LOGI(...) do {} while (0)
@@ -289,6 +294,11 @@ void set(int i, const char* key, const char* value) { g_cfg.stores[i].set(key, v
 bool has(const char* event) { return std::find(events.begin(), events.end(), event) != events.end(); }
 int index(const char* event) { return std::find(events.begin(), events.end(), event) - events.begin(); }
 int main() {
+  SensorConfigEdit::pending=true;
+  assert(LoggingManager::configurationLocked());
+  assert(LoggingManager::requestStart()==LoggingManager::StartResult::Failed);
+  assert(!has("file") && !has("acquire"));
+  SensorConfigEdit::pending=false;
   CanMasterManager::handoffActive = true;
   assert(LoggingManager::configurationLocked());
   CanMasterManager::handoffActive = false;

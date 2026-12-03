@@ -72,6 +72,7 @@ inline void mockReset() {
 class WebServer {
 public:
     WebServer(int port = 80) : port_(port) {}
+    virtual void close() {}
 
     // Request header access
     bool hasHeader(const String& name) const {
@@ -162,6 +163,10 @@ public:
         mockInvokeHandler(String(uri), method);
     }
 
+protected:
+    virtual size_t _currentClientWrite(const char*, size_t len) { return len; }
+    virtual size_t _currentClientWrite_P(const char*, size_t len) { return len; }
+    bool _chunked = false;
 private:
     int port_;
 

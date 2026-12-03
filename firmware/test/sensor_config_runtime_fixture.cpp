@@ -27,7 +27,7 @@ LoggerConfig g_cfg;
 namespace board { const BoardProfile* gBoard = nullptr; }
 String disk;
 bool saveOk = true, recording = false, starting = false, upload = false;
-int rebuilds = 0;
+int rebuilds = 0, sensorInitializations = 0;
 bool StorageManager_loadTextFile(const char*, String& out) { out = disk; return true; }
 bool StorageManager_saveTextFile(const char*, const String& text) { if (!saveOk) return false; disk = text; return true; }
 namespace SensorRegistry {
@@ -55,12 +55,13 @@ uint32_t configurationReadinessBlockers(uint8_t) { return 0; }
 void scheduleConfigurationReconciliation() {}
 }
 namespace RemoteImuRecording { const ImuAdmission::Report& admission() {static ImuAdmission::Report report;return report;} }
-namespace LoggingManager { bool isRunning() { return recording; } bool configurationLocked() { return recording || starting; } void refreshConfigurationStatus() {} }
+namespace LoggingManager { bool isRunning() { return recording; } bool isStarting() { return starting; } bool configurationLocked() { return recording || starting || SensorConfigEdit::applicationPending(); } void refreshConfigurationStatus() {} }
 namespace UploadModeManager { bool isActive() { return upload; } }
 struct Sensor {
   bool mute = true;
   const char* name() const { return "front"; }
   bool muted() const { return mute; }
+  void begin() { ++sensorInitializations; }
   void setMuted(bool value) { mute = value; }
 } live;
 namespace SensorManager {
@@ -69,6 +70,17 @@ bool getMuted(uint8_t, bool& out) { out=live.muted(); return true; }
 Sensor* get(uint8_t index) { return index == 0 ? &live : nullptr; }
 bool rebuildOk = true;
 bool rebuildFromConfig(const LoggerConfig& cfg, char*, size_t) { ++rebuilds; live.mute = cfg.sensors[0].mutedDefault; return rebuildOk; }
+bool shutdownSensors(char* error,size_t capacity) {
+ ++rebuilds;
+ if(!rebuildOk && error && capacity) snprintf(error,capacity,"Mock sensor shutdown failed");
+ return rebuildOk;
+}
+void buildSensorsFromConfig(const LoggerConfig& cfg) { live.mute=cfg.sensors[0].mutedDefault; }
+void applyConfig(const LoggerConfig&) {}
+Sensor* getConfiguredSensor(uint8_t index) {return index==0 && ConfigManager::get().sensorCount()?&live:nullptr;}
+enum class DiscoveryReason { ConfigurationChanged };
+void discoverHardware(DiscoveryReason) {}
+
 }
 namespace AnalogInputManager { uint16_t configureFromConfig(const LoggerConfig&, uint16_t hz) { return hz; } }
 void StorageManager_setSampleRate(uint16_t) {}
@@ -99,6 +111,15 @@ namespace WebServerManager { bool canStart() { return !recording; } }
 void noteHttpActivity_() {}
 String configurationNotice_(bool) { return ""; }
 // PRODUCTION_WEB
+namespace web {
+void post(WebServer& srv) {
+ postRequest(srv);
+ assert(mockLastStatus!=0); // Application is serviced only after HTTP has replied.
+ for(unsigned step=0;SensorConfigEdit::applicationPending() && step<MAX_SENSORS+12;++step)
+  SensorConfigEdit::serviceApplication();
+ assert(!SensorConfigEdit::applicationPending());
+}
+}
 
 int main() {
   ConfigManager::begin("loggercfg");
@@ -410,5 +431,39 @@ int main() {
   assert(response["saved"] == true && response["runtime_rebuilt"] == false);
   assert(disk.indexOf("sensor0.name=front_edited") >= 0);
   SensorManager::rebuildOk = true;
-  puts("web and JSON success, assignment readback, invalid input, save failure, mute preservation and recording guards pass");
+  // A successful browser save must return before hardware is rebuilt.
+  mockReset();mockSetArg("s0.pin","8");
+  const int beforeWebReply=rebuilds;
+  const int beforeInitialization=sensorInitializations;
+  web::postRequest(srv);
+  assert(mockLastStatus==303 && SensorConfigEdit::applicationPending());
+  assert(rebuilds==beforeWebReply && sensorInitializations==beforeInitialization);
+  assert(LoggingManager::configurationLocked() && !ConfigManager::configurationMutable());
+  assert(ConfigManager::configurationBlocker().indexOf("Applying")>=0);
+  const String pendingSaved=disk;
+  // A second mutation cannot replace the job or mutate its backing ParamStores.
+  mockReset();mockSetArg("s0.pin","9");web::postRequest(srv);
+  assert(mockLastStatus==423 && disk==pendingSaved && rebuilds==beforeWebReply);
+  assert(!ConfigManager::save(ConfigManager::get()));
+  for(unsigned step=0;SensorConfigEdit::applicationPending() && step<MAX_SENSORS+12;++step) {
+    const int count=sensorInitializations;
+    SensorConfigEdit::serviceApplication();
+    assert(sensorInitializations-count<=1);
+  }
+  assert(!SensorConfigEdit::applicationPending() && !LoggingManager::configurationLocked());
+  assert(rebuilds==beforeWebReply+1 && sensorInitializations==beforeInitialization+1);
+  assert(ConfigManager::configurationBlocker().length()==0);
+  // Saved-but-failed application must block START honestly and permit a repair.
+  SensorManager::rebuildOk=false;
+  mockReset();mockSetArg("s0.pin","9");web::postRequest(srv);
+  assert(mockLastStatus==303 && SensorConfigEdit::applicationPending());
+  SensorConfigEdit::serviceApplication();
+  assert(!SensorConfigEdit::applicationPending() && SensorConfigEdit::applicationError()[0]);
+  assert(ConfigManager::configurationBlocker().indexOf("not applied")>=0);
+  assert(ConfigManager::configurationMutable());
+  SensorManager::rebuildOk=true;
+  mockReset();mockSetArg("s0.pin","10");web::post(srv);
+  assert(mockLastStatus==303 && !SensorConfigEdit::applicationError()[0]);
+  assert(ConfigManager::configurationBlocker().length()==0);
+  puts("web/JSON edits, reply-before-apply, pending interlocks, apply failure/repair, mute preservation and recording guards pass");
 }

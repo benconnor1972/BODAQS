@@ -81,6 +81,7 @@ struct StorageRecordingAllocation {
   size_t workspaceBytes = 0;
   size_t outputBufferBytes = 0;
   size_t catalogPeakBytes = 0;
+  size_t descriptorBytes = 0; // Session metadata allocation; static on non-A8 boards.
   size_t primaryColumnsPeakBytes = 0;
   size_t metadataPayloadBytes = 0;
   size_t staticStateBytes = 0;
@@ -99,5 +100,10 @@ bool StorageManager_recordingReady();
 bool StorageManager_storageFault();
 bool StorageManager_canAcceptSample();
 bool StorageManager_storageUnresponsive();
+
+#if defined(BODAQS_I2C_SERVICE_PROBE) && BODAQS_I2C_SERVICE_PROBE
+// Diagnostic-only, nonblocking observation of published primary queue indices.
+uint16_t StorageManager_primaryPendingForI2CProbe();
+#endif
 
 #endif

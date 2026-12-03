@@ -28,6 +28,7 @@
 #include "BoardSelect.h" 
 #include "HttpFileSender.h"
 #include "DebugLog.h"
+#include "ResourceDiagnostics.h"
 
 #define WEB_LOGW(...) LOGW_TAG("WEB", __VA_ARGS__)
 
@@ -45,6 +46,10 @@ static String productionMigrationHtml_() {
 }
 
 static String configurationNotice_(bool outOfBand = false) {
+  if(SensorConfigEdit::applicationPending()) {
+    return String(outOfBand?F("<div id='logging-config-notice' hx-swap-oob='outerHTML'>"):F("<div id='logging-config-notice'>"))+
+      F("<div class='alert-warn'>Saved. Applying sensor changes; START is temporarily blocked. Reload to check readiness.</div></div>");
+  }
   LoggingManager::refreshConfigurationStatus();
   const String migration=productionMigrationHtml_();
   String html = outOfBand ? F("<div id='logging-config-notice' hx-swap-oob='outerHTML'>")
@@ -161,6 +166,10 @@ static void noteHttpActivity_() {
 }
 
 static bool configEditLocked_(String* reason = nullptr) {
+  if(SensorConfigEdit::applicationPending()) {
+    if(reason) *reason=F("saved sensor changes are being applied. Retry shortly; nothing else was changed");
+    return true;
+  }
   if (ConfigManager::migrationPending() || LoggingManager::configurationLocked() || !WebServerManager::canStart()) {
     if (reason) *reason = F("recording starts, runs, or stops; stop recording, then retry. Nothing was changed");
     return true;
@@ -191,8 +200,8 @@ static bool rejectConfigEditLocked_(WebServer& srv) {
 
 static bool commitSensorEdit_(WebServer& srv, SensorConfigEdit& edit, const LoggerConfig& cfg) {
   char detail[160] = {};
-  const auto result = edit.commit(cfg, detail, sizeof(detail));
-  if (result == SensorConfigEdit::Result::Applied) return true;
+  const auto result = edit.commit(cfg, detail, sizeof(detail), true);
+  if (result == SensorConfigEdit::Result::Applied || result == SensorConfigEdit::Result::Queued) return true;
   const int status = result == SensorConfigEdit::Result::Invalid ? 400
       : result == SensorConfigEdit::Result::Locked ? 423 : 500;
   String message = result == SensorConfigEdit::Result::SavedNotApplied
@@ -303,7 +312,7 @@ static String uniqueSensorName_(SensorType type, String proposed) {
 
 class ChunkedHtmlResponse {
 public:
-  explicit ChunkedHtmlResponse(WebServer& srv) : srv_(srv) {
+  explicit ChunkedHtmlResponse(HttpFileSender::CheckedWebServer& srv) : srv_(srv) {
     buf_.reserve(kFlushThreshold);
   }
 
@@ -314,14 +323,19 @@ public:
     srv_.setContentLength(CONTENT_LENGTH_UNKNOWN);
     srv_.send(200, contentType, "");
     begun_ = true;
+    failed_ = !responseOpen_();
+    ResourceDiagnostics::memory("sensor_page_begin");
   }
 
   void finish() {
+    if (!begun_) return;
     flush();
-    if (begun_) {
-      srv_.sendContent("");
-      begun_ = false;
+    if (!failed_) {
+      failed_ = !srv_.sendContentChecked(String());
     }
+    begun_ = false;
+    LOGI_TAG("HTTPFILE", "stream end bytes=%u complete=%u\n", unsigned(bytes_), unsigned(!failed_));
+    ResourceDiagnostics::memory("sensor_page_end");
   }
 
   void flushIfLarge() {
@@ -329,33 +343,31 @@ public:
   }
 
   void flush() {
-    if (!begun_ || !buf_.length()) return;
-    srv_.sendContent(buf_);
+    if (!begun_ || failed_ || !buf_.length()) return;
+    const size_t bytes = buf_.length();
+    failed_ = !srv_.sendContentChecked(buf_);
+    if (!failed_) bytes_ += bytes;
     buf_.remove(0);
     delay(0);
   }
 
   ChunkedHtmlResponse& operator+=(const String& s) {
-    buf_ += s;
-    flushIfLarge();
+    if (!failed_) { buf_ += s; flushIfLarge(); }
     return *this;
   }
 
   ChunkedHtmlResponse& operator+=(const __FlashStringHelper* s) {
-    buf_ += s;
-    flushIfLarge();
+    if (!failed_) { buf_ += s; flushIfLarge(); }
     return *this;
   }
 
   ChunkedHtmlResponse& operator+=(const char* s) {
-    buf_ += s;
-    flushIfLarge();
+    if (!failed_) { buf_ += s; flushIfLarge(); }
     return *this;
   }
 
   ChunkedHtmlResponse& operator+=(char c) {
-    buf_ += c;
-    flushIfLarge();
+    if (!failed_) { buf_ += c; flushIfLarge(); }
     return *this;
   }
 
@@ -363,9 +375,14 @@ public:
 
 private:
   static constexpr size_t kFlushThreshold = 2048;
-  WebServer& srv_;
+  HttpFileSender::CheckedWebServer& srv_;
   String buf_;
   bool begun_ = false;
+  bool failed_ = false;
+  size_t bytes_ = 0;
+  bool responseOpen_() {
+    return HttpFileSender::responseOpen(srv_);
+  }
 };
 
 using namespace HtmlUtil;
@@ -1012,8 +1029,8 @@ static void handleProductionMigrationWeb_(WebServer& srv) {
   srv.send(303,"text/plain","Migration accepted; original preserved");
 }
 
-void registerConfigRoutes(WebServer& srv) {
-  WebServer* S = &srv;
+void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv) {
+  auto* S = &srv;
 
   // -------------------- GET /config --------------------
   S->on("/config/migration", HTTP_POST, [S]() { handleProductionMigrationWeb_(*S); });

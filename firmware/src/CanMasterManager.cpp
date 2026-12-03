@@ -2118,6 +2118,8 @@ void begin(const board::BoardProfile& profile, const LoggerConfig& cfg) {
 void applyConfig(const LoggerConfig& cfg) {
   if (!measurementAccess_()) return;
   if (!s_started) return;
+  // Unrelated web settings must not synchronously reprobe the entire master.
+  if(s_diagnostics.mode==cfg.canMasterMode) return;
   const State previous = s_diagnostics.state;
   s_diagnostics.mode = cfg.canMasterMode;
   if (!s_profile.supported) {
@@ -2128,7 +2130,7 @@ void applyConfig(const LoggerConfig& cfg) {
     clearIdentity_();
     SensorManager::clearRemoteDiscoveryObservations();
   } else {
-    (void)probeNow();
+    s_probeRequested=true;
     return;
   }
   refreshInventoryIfStateChanged_(previous);

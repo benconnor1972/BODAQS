@@ -1,4 +1,5 @@
 #include "DANF10NGpsSensor.h"
+#include "ResourceDiagnostics.h"
 #include "BdqV2Catalog.h"
 
 #include <Arduino.h>
@@ -415,6 +416,7 @@ bool DANF10NGpsSensor::startTask_() {
   }
   m_taskRun = true;
   TaskHandle_t task = nullptr;
+  ResourceDiagnostics::memory("gps_before_task");
   const BaseType_t ok = xTaskCreatePinnedToCore(
     &DANF10NGpsSensor::taskThunk_,
     "GpsTask",
@@ -424,7 +426,8 @@ bool DANF10NGpsSensor::startTask_() {
     &task,
     kGpsTaskCore);
   if (ok != pdPASS) {
-    GPS_LOGW("sensor '%s': failed to start GPS task\n", name());
+    GPS_LOGW("sensor '%s': failed to start GPS task stack=%lu result=%d\n", name(),(unsigned long)kGpsTaskStackBytes,int(ok));
+    ResourceDiagnostics::memory("gps_task_failed",true);
     m_task = nullptr;
     m_taskRun = false;
     xSemaphoreGive(m_mutex);

@@ -24,6 +24,7 @@ def main():
         "static bool ensureParentDirs_(", "bool StorageManager_saveTextFile(",
         "bool StorageManager_saveStartupReport("))
     fixture = (root / "test/startup_log_runtime_fixture.cpp").read_text()
+    fixture = '#include "ResourceDiagnostics.h"\n#include <errno.h>\n' + fixture
     fixture = fixture.replace("// PRODUCTION_STORAGE", methods)
     fixture = fixture.replace("// PRODUCTION_COLLECTOR", collector)
     with tempfile.TemporaryDirectory(prefix="bodaqs-startup-report-") as temp:

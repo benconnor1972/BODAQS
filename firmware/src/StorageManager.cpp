@@ -1,4 +1,6 @@
 #include "RecordingFeatures.h"
+#include "ResourceDiagnostics.h"
+#include <errno.h>
 #include "BoundedJsonAllocator.h"
 #include "CpuOccupancy.h"
 #include "StoragePathProbe.h"
@@ -41,6 +43,9 @@
 #include <math.h>
 #include <atomic>
 #include <new>
+#if defined(ESP32) && defined(BODAQS_ESP32S3_MINI_N4R2)
+#include <esp_heap_caps.h>
+#endif
 #include <time.h>
 
 #define STOR_LOGE(...) LOGE_TAG("Storage", __VA_ARGS__)
@@ -91,8 +96,41 @@ static DynamicSpscRecordQueue s_bdqV2PrimaryQueue;
 #if defined(BODAQS_ADAPTIVE_DRAIN_OWNER) && BODAQS_ADAPTIVE_DRAIN_OWNER
 static std::atomic<size_t> s_balancePrimaryCapacity{0};
 #endif
-static BdqV2StreamDescriptor
-    s_bdqV2Descriptors[BdqV2Writer::kMaximumStreams];
+// Catalog descriptions are ordinary CPU metadata, never a DMA transfer buffer.
+#if defined(ESP32) && defined(BODAQS_ESP32S3_MINI_N4R2)
+static BdqV2StreamDescriptor* s_bdqV2Descriptors = nullptr;
+#else
+static BdqV2StreamDescriptor s_bdqV2Descriptors[BdqV2Writer::kMaximumStreams];
+#endif
+static std::atomic<size_t> s_bdqV2AllocatedDescriptors{0};
+
+static bool allocateBdqV2Descriptors_() {
+#if defined(ESP32) && defined(BODAQS_ESP32S3_MINI_N4R2)
+  if (s_bdqV2Descriptors) return true;
+  constexpr size_t bytes = sizeof(BdqV2StreamDescriptor) * BdqV2Writer::kMaximumStreams;
+  void* memory = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!memory) {
+    STOR_LOGE("BDQ v2 descriptor PSRAM allocation failed bytes=%u\n", unsigned(bytes));
+    return false; // No silent fallback into the network/DMA heap.
+  }
+  s_bdqV2Descriptors = static_cast<BdqV2StreamDescriptor*>(memory);
+  for (size_t i = 0; i < BdqV2Writer::kMaximumStreams; ++i)
+    new (&s_bdqV2Descriptors[i]) BdqV2StreamDescriptor;
+  s_bdqV2AllocatedDescriptors.store(bytes);
+  STOR_LOGI("BDQ v2 descriptors location=psram bytes=%u\n", unsigned(bytes));
+#endif
+  return true;
+}
+
+static void releaseBdqV2Descriptors_() {
+#if defined(ESP32) && defined(BODAQS_ESP32S3_MINI_N4R2)
+  if (!s_bdqV2Descriptors) return;
+  for (size_t i = 0; i < BdqV2Writer::kMaximumStreams; ++i)
+    s_bdqV2Descriptors[i].~BdqV2StreamDescriptor();
+  heap_caps_free(s_bdqV2Descriptors);
+  s_bdqV2Descriptors = nullptr;
+#endif
+}
 static uint16_t s_bdqV2DescriptorCount = 0;
 static uint8_t* s_bdqV2Workspace = nullptr;
 static size_t s_bdqV2WorkspaceBytes = 0;
@@ -177,6 +215,7 @@ StorageRecordingAllocation StorageManager_recordingAllocation() {
   value.workspaceBytes = s_bdqV2AllocatedWorkspace.load();
   value.outputBufferBytes = s_bdqV2AllocatedOutput.load();
   value.catalogPeakBytes = s_bdqV2CatalogPeak.load();
+  value.descriptorBytes = s_bdqV2AllocatedDescriptors.load();
   value.primaryColumnsPeakBytes = s_bdqV2ColumnsPeak.load();
   value.metadataPayloadBytes = s_bdqV2MetadataPayload.load();
   value.staticStateBytes = sizeof(s_bdqV2Writer) + sizeof(s_bdqV2PrimarySchema) +
@@ -663,6 +702,7 @@ static void releaseBdqV2Session_() {
   s_bdqV2OutputBuffer = nullptr;
   s_bdqV2OutputBufferBytes = 0;
   s_bdqV2DescriptorCount = 0;
+  releaseBdqV2Descriptors_();
   s_bdqV2EventId = 0;
   s_bdqV2MarkEventsDropped = 0;
   s_bdqV2Marks.clear();
@@ -1284,8 +1324,14 @@ static bool ensureParentDirs_(const String& absPath) {
   int slash = absPath.indexOf('/', 1);
   while (slash > 0 && slash <= lastSlash) {
     String dir = absPath.substring(0, slash);
-    if (dir.length() && !StorageFilesystem::card().exists(dir.c_str())) {
+    errno=0;
+    const bool exists=dir.length() && StorageFilesystem::card().exists(dir.c_str());
+    const int existsError=errno;
+    if (dir.length() && !exists) {
+      errno=0;
       if (!StorageFilesystem::card().mkdir(dir.c_str())) {
+        const int mkdirError=errno;
+        ResourceDiagnostics::filesystemError("mkdir",dir.c_str(),mkdirError,existsError);
         STOR_LOGW("saveTextFile: mkdir failed for %s\n", dir.c_str());
         return false;
       }
@@ -1294,8 +1340,14 @@ static bool ensureParentDirs_(const String& absPath) {
   }
 
   String parent = absPath.substring(0, lastSlash);
-  if (parent.length() && !StorageFilesystem::card().exists(parent.c_str())) {
+  errno=0;
+  const bool parentExists=parent.length() && StorageFilesystem::card().exists(parent.c_str());
+  const int parentError=errno;
+  if (parent.length() && !parentExists) {
+    errno=0;
     if (!StorageFilesystem::card().mkdir(parent.c_str())) {
+      const int mkdirError=errno;
+      ResourceDiagnostics::filesystemError("mkdir",parent.c_str(),mkdirError,parentError);
       STOR_LOGW("saveTextFile: mkdir failed for %s\n", parent.c_str());
       return false;
     }
@@ -1309,6 +1361,7 @@ bool StorageManager_saveTextFile(const char* path, const String& data) {
   if (!storageOwner_() && storageWorker_().pending()) return false;
 #endif
   if (!path || !*path) return false;
+  ResourceDiagnostics::memory("save_before",true);
 
   const char* cstr = data.c_str();
   const size_t len = data.length();
@@ -1335,8 +1388,11 @@ bool StorageManager_saveTextFile(const char* path, const String& data) {
     return false;
   }
 
+  errno=0;
   File f = StorageFilesystem::card().open(tmpPath.c_str(), FILE_WRITE);
   if (!f) {
+    const int openError=errno;
+    ResourceDiagnostics::filesystemError("open_tmp",tmpPath.c_str(),openError);
     STOR_LOGW("saveTextFile: SD_MMC open failed for %s\n", tmpPath.c_str());
     return false;
   }
@@ -1378,6 +1434,7 @@ bool StorageManager_saveTextFile(const char* path, const String& data) {
     StorageFilesystem::card().remove(bakPath.c_str());
   }
 
+  ResourceDiagnostics::memory("save_after");
   return true;
 }
 
@@ -1610,6 +1667,8 @@ static bool beginBdqV2_(const BdqLogSessionInfo& info) {
   s_bdqV2CatalogPeak.store(0);
   s_bdqV2ColumnsPeak.store(0);
   s_bdqV2MetadataPayload.store(0);
+  s_bdqV2AllocatedDescriptors.store(0);
+  if (!allocateBdqV2Descriptors_()) return false;
 
   const uint16_t primaryColumnCount =
       SensorManager::describeSensorColumns(nullptr, 0, true);
@@ -3837,3 +3896,7 @@ bool StorageManager_storageUnresponsive() {
   return false;
 #endif
 }
+
+#if defined(BODAQS_I2C_SERVICE_PROBE) && BODAQS_I2C_SERVICE_PROBE
+uint16_t StorageManager_primaryPendingForI2CProbe() { return queueDepthSnapshot_(); }
+#endif

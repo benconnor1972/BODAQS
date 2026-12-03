@@ -1,3 +1,4 @@
+#include "I2CServiceProbe.h"
 #include "StartupLog.h"
 #include "I2CManager.h"
 #include "DebugLog.h"
@@ -324,6 +325,9 @@ bool I2CManager::lock(TwoWire* wire, uint32_t timeoutMs) {
   if (idx < 0) return false;
   SemaphoreHandle_t m = s_mutexes[idx];
   if (!m) return false;
+#if BODAQS_I2C_SERVICE_PROBE
+  I2CServiceProbe::Scope probe(static_cast<uint8_t>(idx),I2CServiceProbe::Mutex);
+#endif
   TickType_t ticks = pdMS_TO_TICKS(timeoutMs ? timeoutMs : 1);
   if (ticks == 0) ticks = 1;
   return xSemaphoreTake(m, ticks) == pdTRUE;
