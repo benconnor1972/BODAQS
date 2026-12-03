@@ -24,6 +24,7 @@ def main():
 #include <cstdio>
 #include <memory>
 #include "RecordingLifecycle.h"
+#include "ImuInstallationLock.h"
 #include "StorageOwnership.h"
 #include "UsbUploadSession.h"
 #include "UploadModeManager.h"
@@ -98,6 +99,10 @@ int main(){
   assert(!StorageManager_requestExternalAccess());
  }
  s_lifecycle.publish(RecordingLifecycle::State::Completed);
+ ImuInstallation::captureBusy=true;
+ assert(!UploadModeManager::canEnter() && !UploadModeManager::enter());
+ assert(!StorageManager_requestExternalAccess());
+ ImuInstallation::captureBusy=false;
  ioPending=true;assert(!UploadModeManager::enter());
  assert(!StorageManager_requestExternalAccess());
  ioPending=false;SensorConfigEdit::pending=true;

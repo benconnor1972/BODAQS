@@ -121,10 +121,11 @@ bool validateSensorEdit_(const LoggerConfig& cfg, char* error, size_t capacity) 
 SensorConfigEdit::Result SensorConfigEdit::commit(
     const LoggerConfig& config, char* error, size_t capacity, bool deferRuntime) {
   if (error && capacity) error[0] = '\0';
-  if (!ready() || ConfigManager::migrationPending() || LoggingManager::configurationLocked() || UploadModeManager::isActive()) {
+  if (!ready() || ImuInstallation::captureBusy.load() || ConfigManager::migrationPending() || LoggingManager::configurationLocked() || UploadModeManager::isActive()) {
     snprintf(error, capacity, "Configuration edit unavailable while recording/uploading or out of memory");
     return Result::Locked;
   }
+  if (!prepareInstallationEdit_(config,error,capacity)) return Result::Invalid;
   if (!validateSensorEdit_(config, error, capacity)) return Result::Invalid;
   if (!ConfigManager::save(config)) {
     snprintf(error, capacity, "Failed to save sensor configuration");

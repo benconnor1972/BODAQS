@@ -32,3 +32,15 @@ endpoints to acquire samples.
 **Recording membership**:
 A node's participation in a particular recording, which can remain in effect
 after its acquisition stops and continues to prohibit configuration changes.
+
+**Installation orientation**:
+The rotation from an IMU's sensor-native frame to its body-local frame for a
+particular physical installation.
+
+**Sensor-native frame**:
+The coordinate axes in which an IMU measures acceleration and angular velocity.
+
+**Body-local frame**:
+The forward, left and up coordinate axes of the bicycle assembly carrying an
+IMU. For a frame-mounted IMU these coincide with the bicycle body frame;
+steering and suspension motion can change that relationship for other mounts.

@@ -745,7 +745,7 @@ void LoggingManager::cancelStart() {
 LoggingManager::LifecycleState LoggingManager::lifecycleState() { return s_lifecycle.state(); }
 const char* LoggingManager::lifecycleStateName() { return RecordingLifecycle::name(lifecycleState()); }
 bool LoggingManager::configurationLocked() {
-  return SensorConfigEdit::applicationPending() || s_lifecycle.busy() || CanMasterManager::recordingHandoffActive()
+  return ImuInstallation::captureBusy.load() || SensorConfigEdit::applicationPending() || s_lifecycle.busy() || CanMasterManager::recordingHandoffActive()
 #if defined(ESP32)
       || StorageManager_recordingIoPending()
 #endif

@@ -86,6 +86,7 @@ test: $(TEST_BIN)
 	$(PYTHON) ../tools/test_recording_configuration_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_storage_task_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_sensor_config_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_can_imu_capture_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_control_recovery_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_remote_mute_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_control_recording_runtime.py --compiler "$(CXX)"

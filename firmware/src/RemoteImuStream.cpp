@@ -416,7 +416,7 @@ bool RemoteImuStream::configure(const RemoteImuBinding& b,uint16_t sample,uint16
   if(b.sampleUnits && !b.compactPackets) return false;
   if(!(b.compactPackets?packets_.allocate(b.sampleUnits?BODAQS_SAMPLE_RECORD_BYTES:100,b.sampleUnits?BODAQS_LOGGER_SAMPLE_QUEUE_CAPACITY:2048):samples_.allocate(8192)) ||
      !evidence_.allocate(224,512)) {release();return false;}
-  provenance_=static_cast<char*>(DynamicSpscQueueDetail::allocateBytes(3072));
+  provenance_=static_cast<char*>(DynamicSpscQueueDetail::allocateBytes(4608));
   models_=static_cast<Model*>(DynamicSpscQueueDetail::allocateBytes(32*sizeof(Model)));
   anchors_=static_cast<Anchor*>(DynamicSpscQueueDetail::allocateBytes(32*sizeof(Anchor)));
   if(!provenance_ || !models_ || !anchors_) {release();return false;}
@@ -441,13 +441,13 @@ bool RemoteImuStream::configure(const RemoteImuBinding& b,uint16_t sample,uint16
       2*(x*y+z*w),1-2*(x*x+z*z),2*(y*z-x*w),
       2*(x*z-y*w),2*(y*z+x*w),1-2*(x*x+y*y));
   }
-  const int provenanceLength=std::snprintf(provenance_,3072,
+  const int provenanceLength=std::snprintf(provenance_,4608,
     "\"provider_uid\":\"%llu\",\"node_address\":%u,\"node_boot\":%lu,\"master_boot\":\"%llu\",\"master_uid\":\"%llu\","
     "\"recording_id\":\"%llu\",\"control_session\":\"%llu\",\"measurement_context\":\"%llu\","
     "\"desired_generation\":\"%llu\",\"applied_revision\":\"%llu\",\"effective_descriptor_hex\":\"%s\","
     "\"known_mask\":%lu,\"historical_mask\":%lu,\"engine_power_bits\":%u,"
     "\"verification_phase\":\"stopped_configuration_at_admission\","
-    "\"runtime_proof\":\"separate_acquisition_state\",%s,"
+    "\"runtime_proof\":\"separate_acquisition_state\",%s%s%s,"
     "\"related_sample_stream_id\":%u,\"raw_axis_scaling\":{\"valid\":%s,\"accel_ug_per_count\":%llu,\"gyro_udps_per_count\":%llu},"
     "\"nominal_sensitivities\":{\"accel_g_numerator\":%lu,\"accel_g_denominator\":%lu,"
     "\"gyro_dps_numerator\":%lu,\"gyro_dps_denominator\":%lu},"
@@ -461,17 +461,17 @@ bool RemoteImuStream::configure(const RemoteImuBinding& b,uint16_t sample,uint16
     (unsigned long long)b.uid,b.node,(unsigned long)b.boot,(unsigned long long)b.masterBoot,(unsigned long long)b.masterUid,
     (unsigned long long)b.recording,(unsigned long long)b.session,(unsigned long long)b.context,
     (unsigned long long)BdqV2Format::getU64(b.effective+24),(unsigned long long)BdqV2Format::getU64(b.effective+32),raw,
-    (unsigned long)u32(b.effective+12),(unsigned long)u32(b.effective+16),b.effective[5],mount,sample,
+    (unsigned long)u32(b.effective+12),(unsigned long)u32(b.effective+16),b.effective[5],mount,b.installationDetails[0]?",":"",b.installationDetails,sample,
     scalingKnown?"true":"false",(unsigned long long)accelScale,(unsigned long long)gyroScale,
     (unsigned long)u32(b.effective+72),(unsigned long)u32(b.effective+76),
     (unsigned long)u32(b.effective+80),(unsigned long)u32(b.effective+84),
     b.node,(unsigned long)b.boot,(unsigned long long)b.masterBoot,
     b.compactPackets?"logger_packet_observation_not_sample_time":"modelled_acceleration_output_ready");
-  if(provenanceLength<0 || size_t(provenanceLength)>=3072) {release();return false;}
+  if(provenanceLength<0 || size_t(provenanceLength)>=4608) {release();return false;}
   return true;
 }
 size_t RemoteImuStream::allocatedBufferBytes(bool compactPackets,bool sampleUnits) {
- return (compactPackets?(sampleUnits?BODAQS_LOGGER_SAMPLE_QUEUE_CAPACITY*BODAQS_SAMPLE_RECORD_BYTES:2048*100):8192*sizeof(Sample))+512*224+3072+32*sizeof(Model)+32*sizeof(Anchor);
+ return (compactPackets?(sampleUnits?BODAQS_LOGGER_SAMPLE_QUEUE_CAPACITY*BODAQS_SAMPLE_RECORD_BYTES:2048*100):8192*sizeof(Sample))+512*224+4608+32*sizeof(Model)+32*sizeof(Anchor);
 }
 void RemoteImuStream::release() {
   samples_.release();packets_.release();evidence_.release();sampleId_=evidenceId_=0;

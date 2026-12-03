@@ -178,6 +178,8 @@ int main() {
   {
     WebServer srv;
     mockSetArg("plain", R"({"type":"lsm6dso32x_imu","name":"remote","params":{"provider":"can2","endpoint":"imu","profile":"imu6_3333_32g_2000dps_v1","calibration_ref":"host-cal","mount_point":"fork","orient_valid":true,"orient_qw":1,"orient_qx":0,"orient_qy":0,"orient_qz":0}})");
+    handleSensorPost_(srv); assert(mockLastStatus==400 && ConfigManager::sensorCount()==0);
+    mockSetArg("plain", R"({"type":"lsm6dso32x_imu","name":"remote","params":{"provider":"can2","endpoint":"imu","profile":"imu6_3333_32g_2000dps_v1","calibration_ref":"host-cal","mount_point":"fork"}})");
     handleSensorPost_(srv); assert(mockLastStatus==201);
     JsonDocument remote; assert(!deserializeJson(remote,mockLastBody.c_str()));
     assert(remote["sensor"]["remote_control"]["desired_profile"]=="imu6_3333_32g_2000dps_v1");
@@ -465,5 +467,25 @@ int main() {
   mockReset();mockSetArg("s0.pin","10");web::post(srv);
   assert(mockLastStatus==303 && !SensorConfigEdit::applicationError()[0]);
   assert(ConfigManager::configurationBlocker().length()==0);
+  // Removing an earlier slot must preserve a surviving installation's evidence.
+  ConfigManager::begin("loggercfg");
+  assert(ConfigManager::appendSensor(SensorType::AnalogPot,"preceding"));
+  assert(ConfigManager::appendSensor(SensorType::LSM6DSO32XImu,"survivor"));
+  SensorSpec survivor;assert(ConfigManager::getSensorSpec(1,survivor));
+  survivor.params.set("provider","can0");survivor.params.set("endpoint","imu");
+  ImuOrientationCalibration capture;capture.accepted=true;capture.sampleCount=13332;
+  capture.accelMagnitudeMeanG=1;capture.matrix[0][0]=capture.matrix[1][1]=capture.matrix[2][2]=1;
+  assert(CanImuInstallation::store(survivor,42,1,capture));assert(ConfigManager::save(ConfigManager::get()));
+  {
+    SensorConfigEdit edit;assert(ConfigManager::deleteSensorByIndex(0));char error[128];
+    assert(edit.commit(ConfigManager::get(),error,sizeof error)==SensorConfigEdit::Result::Applied);
+  }
+  assert(ConfigManager::getSensorSpec(0,survivor));assert(CanImuInstallation::current(survivor,42,1));
+  {
+    SensorConfigEdit edit;LoggerConfig config=ConfigManager::get();SensorSpec changed;config.getSensorSpec(0,changed);
+    changed.params.set("domain","steering");changed.params.set("end","front");char error[128];
+    assert(edit.commit(config,error,sizeof error)==SensorConfigEdit::Result::Applied);
+  }
+  assert(ConfigManager::getSensorSpec(0,survivor));assert(!CanImuInstallation::current(survivor,42,1));
   puts("web/JSON edits, reply-before-apply, pending interlocks, apply failure/repair, mute preservation and recording guards pass");
 }

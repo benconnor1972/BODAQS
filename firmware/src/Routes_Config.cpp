@@ -1,3 +1,4 @@
+#include "CanImuCapture.h"
 #include "Routes_Config.h"
 #include <Arduino.h>
 #include <ArduinoJson.h>
@@ -854,7 +855,7 @@ static void emitSensorEditor_(ChunkedHtmlResponse& html,
   emitProviderEndpointRows_(html, idx, sp, locked);
   if (sp.type == SensorType::LSM6DSO32XImu) {
     const auto assignment = sensorAssignment(sp, board::gBoard);
-    html += F("<p>Configuration only: sensing engines run while stopped. Sample acquisition and assisted orientation capture are unavailable.</p>");
+    html += F("<p>Native CAN IMU recording. Capture installation orientation while idle, after final mounting.</p>");
     if (assignment.provider.kind == SensorProviderKind::CanNode) {
       const auto address=assignment.provider.index;
       const auto& status=CanMasterManager::diagnostics();
@@ -873,7 +874,7 @@ static void emitSensorEditor_(ChunkedHtmlResponse& html,
         if(bodaqs_control_get_u32(d+16)) html+=F("; prior settings retained as historical evidence");
         html+=F("; health flags "); html+=String(bodaqs_control_get_u32(d+20)); }
       html+=CanMasterManager::configurationReconciled(address) ? F("; desired agreement verified") : F("; desired agreement unverified");
-      html+=F(". Acquisition readiness: false. Timing, settling and measured performance: unknown.</p>");
+      html+=F(". Recording readiness is checked at START. Installation orientation does not establish clock alignment.</p>");
       if(ImuAdmission::bulkMixedAdcBenchBuild())
         html+=F("<p><strong>UNQUALIFIED MIXED-LOAD TEST.</strong> Four CAN IMUs plus RAW analog inputs0 and4 at500Hz, or the matching ADC-only control. Other inputs remain muted.</p>");
       else if(ImuAdmission::sampleUnitBenchBuild())
@@ -896,7 +897,7 @@ static void emitSensorEditor_(ChunkedHtmlResponse& html,
   if (locked) html += F(" disabled");
   html += F("></div>");
 
-  if (sp.type == SensorType::BMI270ImuI2C) {
+  if ((sp.type == SensorType::BMI270ImuI2C || sp.type == SensorType::LSM6DSO32XImu)) {
     html += F("<h4>Acquisition</h4>");
     emitParamRow_(html, idx, sp, defs, defCount, "profile", "Native accel / gyro profile", locked);
     emitParamRow_(html, idx, sp, defs, defCount, "fifo_poll_rate_hz", "FIFO service rate (Hz)", locked);
@@ -940,16 +941,29 @@ static void emitSensorEditor_(ChunkedHtmlResponse& html,
     html += F(">Positive normal points left</option><option value='-1'");
     if (normalSign == -1) html += F(" selected");
     html += F(">Negative normal points left</option></select></span>");
+    if(sp.type==SensorType::LSM6DSO32XImu) {
+      html += F("</div><p>Save Sensor before capturing. Keep the bike upright, level and still, with steering straight.</p>");
+      html += F("<button type='button' onclick=\"canOrient('capture')\">Capture and save</button> ");
+      html += F("<button type='button' onclick=\"canOrient('cancel')\">Cancel capture</button> ");
+      html += F("<button type='button' onclick=\"canOrient('clear')\">Clear alignment</button>");
+      html += F("<script>let canOperation=0;async function canOrient(a){if(a==='capture'&&Array.from(document.querySelectorAll('select[data-saved]')).some(e=>e.value!==e.dataset.saved)){document.getElementById('orientation-result').textContent='Save Sensor before capturing orientation.';return;}const p=new URLSearchParams({id:'");html+=String(idx);
+      html += F("',action:a,operation:String(canOperation)});const r=await fetch('/api/imu/orientation',{method:'POST',body:p});if(!r.ok){document.getElementById('orientation-result').textContent=await r.text();return;}canRefresh();}async function canRefresh(){const r=await fetch('/api/imu/orientation');if(!r.ok)return;const s=await r.json();canOperation=s.operation;if(s.sensor===");html+=String(idx);
+      html += F("){document.getElementById('orientation-result').textContent=s.phase+': '+s.message+'; samples '+s.samples+'; rejection '+s.rejection_mask;}}setInterval(canRefresh,700);</script>");
+    } else {
     html += F("<button type='submit' form='orientation-capture-form' "
               "onclick=\"for(const s of this.parentElement.querySelectorAll('select'))"
               "{if(s.value!==s.dataset.saved){document.getElementById('orientation-result').textContent="
               "'Save Sensor before capturing orientation.';return false;}}\"");
     if (locked) html += F(" disabled");
     html += F(">Capture and save orientation <span class='htmx-indicator'>Capturing...</span></button></div>");
+    }
     bool orientationAccepted = false;
     sp.params.getBool("orient_valid", orientationAccepted);
     html += F("<div class='row'><label>Capture status</label><span>");
-    html += orientationAccepted ? F("Accepted") : F("Not set");
+    if(sp.type==SensorType::LSM6DSO32XImu) {
+      html += orientationAccepted && CanImuInstallation::unsignedValue(sp,"orient_ver")==1 ? F("Saved; hardware binding verified at use") :
+          orientationAccepted ? F("Legacy alignment; recapture required") : F("Not set; raw recording available");
+    } else html += orientationAccepted ? F("Accepted") : F("Not set");
     html += F("</span><small>Save Sensor stores the selections. Capture uses the saved settings after final mounting; raw IMU samples are never rotated in the logger.</small></div>");
     html += F("<div id='orientation-result'></div>");
   } else {
@@ -1030,6 +1044,7 @@ static void handleProductionMigrationWeb_(WebServer& srv) {
 }
 
 void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv) {
+  CanImuCapture::registerRoutes(srv);
   auto* S = &srv;
 
   // -------------------- GET /config --------------------
@@ -1880,7 +1895,7 @@ void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv) {
         { bool assume = false; if (getBoolLast("assume_turn0_at_start", assume)) sp.params.setBool("assume_turn0_at_start", assume); }
       }
 
-      if (sp.type == SensorType::BMI270ImuI2C) {
+      if ((sp.type == SensorType::BMI270ImuI2C || sp.type == SensorType::LSM6DSO32XImu)) {
         String planeText;
         String signText;
         const bool hasPlane = getArgLast("orient_plane", planeText);
@@ -1959,6 +1974,9 @@ void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv) {
           if (pkey.equalsIgnoreCase(defs[d].key)) { def = &defs[d]; break; }
         }
         if (!def) continue;
+        if (SensorConfigEdit::protectedInstallationParam(pkey.c_str())) {
+          srv.send(400, F("text/plain"), F("Use installation capture or clear to change accepted orientation")); return;
+        }
 
         bool ok = true;
         switch (def->type) {

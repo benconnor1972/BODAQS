@@ -1,6 +1,8 @@
 #pragma once
 #include "ConfigManager.h"
 #include <atomic>
+#include <strings.h>
+#include "CanImuInstallation.h"
 
 // Idle editor. ParamPacks alias shared storage; snapshot until persistence succeeds.
 // Web edits transfer the snapshot to a main-loop apply job after replying.
@@ -11,6 +13,10 @@ public:
   ~SensorConfigEdit();
   SensorConfigEdit(const SensorConfigEdit&) = delete;
   SensorConfigEdit& operator=(const SensorConfigEdit&) = delete;
+  static bool protectedInstallationParam(const char* key) {
+    return key && !strncasecmp(key, "orient_", 7) &&
+        strcasecmp(key, "orient_plane") && strcasecmp(key, "orient_normal_sign");
+  }
   static bool isLegacyRemoteImu(const SensorSpec& spec);
   // Explicit selection only; caller owns this edit and commits through commit().
   static bool migrateLegacyRemoteImu(SensorSpec& spec, const char* type,
@@ -22,6 +28,7 @@ public:
   // Main-loop owner only: advance at most one hardware initialization per turn.
   static void serviceApplication();
 private:
+  bool prepareInstallationEdit_(const LoggerConfig&, char*, size_t);
   void restoreLocalRuntimeMutes_();
   struct State;
   static State* deferredState_;

@@ -22,6 +22,8 @@ inline const ParamDef* paramDefs(size_t& count) {
     {"end",ParamType::Enum,"none",nullptr,nullptr,"none,front,rear","Bike end"},
     {"mount_point",ParamType::String,"",nullptr,nullptr,nullptr,"Descriptive mounting point"},
     {"calibration_ref",ParamType::String,"",nullptr,nullptr,nullptr,"Host calibration reference"},
+    {"orient_plane",ParamType::Enum,"xz",nullptr,nullptr,"xy,yz,xz","Sensor plane parallel to bicycle centre plane"},
+    {"orient_normal_sign",ParamType::Int,"1","-1","1",nullptr,"Signed normal pointing left"},
     {"orient_valid",ParamType::Bool,"false",nullptr,nullptr,nullptr,"Saved mounting orientation",true},
     {"orient_qw",ParamType::Float,"1",nullptr,nullptr,nullptr,"Mounting quaternion W",true},
     {"orient_qx",ParamType::Float,"0",nullptr,nullptr,nullptr,"Mounting quaternion X",true},
@@ -37,12 +39,16 @@ inline bool validateSpec(const SensorSpec& spec, char* error, size_t capacity) {
       !profileId(selected.c_str())) {
     snprintf(error,capacity,"LSM6DSO32X requires a CAN IMU assignment and supported LSM profile"); return false;
   }
-  String domain="frame", end="none", identity=spec.name;
+  String domain="frame", end="none", identity="frame_imu_001";
   spec.params.get("domain",domain); spec.params.get("end",end); spec.params.get("imu_id",identity);
   const bool front=end.equalsIgnoreCase("front"), rear=end.equalsIgnoreCase("rear");
-  if (!identity.length() || (!(domain.equalsIgnoreCase("frame") && (front || rear || end.equalsIgnoreCase("none"))) &&
+  if (!identity.length() || identity.length()>31 || (!(domain.equalsIgnoreCase("frame") && (front || rear || end.equalsIgnoreCase("none"))) &&
       !(domain.equalsIgnoreCase("unsprung") && (front || rear)) && !(domain.equalsIgnoreCase("steering") && front))) {
     snprintf(error,capacity,"Invalid IMU identity or mounting domain/end"); return false;
+  }
+  String plane="xz";spec.params.get("orient_plane",plane);long sign=1;spec.params.getInt("orient_normal_sign",sign);
+  if((plane!="xy" && plane!="yz" && plane!="xz") || (sign!=1 && sign!=-1)) {
+    snprintf(error,capacity,"Invalid installation declaration");return false;
   }
   bool orientation=false; spec.params.getBool("orient_valid",orientation);
   if (orientation) {

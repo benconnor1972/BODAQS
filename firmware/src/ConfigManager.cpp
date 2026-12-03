@@ -477,6 +477,39 @@ SensorConfigEdit::SensorConfigEdit() {
   }
 }
 
+bool SensorConfigEdit::prepareInstallationEdit_(const LoggerConfig& config,char* error,size_t capacity) {
+  for(uint8_t i=0;i<config.sensorCount();++i) {
+    SensorSpec after;if(!config.getSensorSpec(i,after))return false;
+    if(after.type!=SensorType::LSM6DSO32XImu && after.type!=SensorType::BMI270ImuI2C)continue;
+    // Deletion compacts slots; match unchanged names before falling back to
+    // the same slot for an explicit rename in an edit of the same size.
+    int previous=-1;
+    for(uint8_t j=0;j<state_->count;++j)if(!strcasecmp(state_->specs[j].name,after.name)){previous=j;break;}
+    if(previous<0 && config.sensorCount()==state_->count && i<state_->count)previous=i;
+    SensorSpec before=previous>=0?state_->specs[previous]:SensorSpec{};
+    ParamStore empty;before.params.bind(previous>=0?&state_->stores[previous]:&empty);
+    for(uint8_t k=0;k<after.params.size();++k) {
+      const char* key=after.params.keyAt(k);
+      if(!protectedInstallationParam(key))continue;
+      const String old=CanImuInstallation::value(before,key);
+      const String now=CanImuInstallation::value(after,key);
+      const bool defaultValue=!old.length() && ((!strcasecmp(key,"orient_valid") && (now=="false" || now=="0")) ||
+          (!strcasecmp(key,"orient_qw") && now=="1") ||
+          ((!strcasecmp(key,"orient_qx") || !strcasecmp(key,"orient_qy") || !strcasecmp(key,"orient_qz")) && now=="0"));
+      if(old!=now && !defaultValue && !(!strcasecmp(key,"orient_valid") && (now=="false" || now=="0"))) {
+        snprintf(error,capacity,"Orientation acceptance fields are protected");return false;
+      }
+    }
+    bool changed=before.type!=after.type;
+    for(const char* key:{"provider","endpoint","imu_id","domain","end","orient_plane","orient_normal_sign"}) {
+      if(after.type==SensorType::BMI270ImuI2C && strcmp(key,"orient_plane") && strcmp(key,"orient_normal_sign"))continue;
+      if(CanImuInstallation::value(before,key)!=CanImuInstallation::value(after,key))changed=true;
+    }
+    if(changed && !after.params.setBool("orient_valid",false))return false;
+  }
+  return true;
+}
+
 void SensorConfigEdit::restoreLocalRuntimeMutes_() { restoreRuntimeMutes_(*state_); }
 
 void SensorConfigEdit::restoreRuntimeMutes_(const State& state) {
@@ -655,7 +688,7 @@ String ConfigManager::configurationBlocker() {
   return "";
 }
 bool ConfigManager::configurationMutable() {
-  return paramStoresReady_() && !LoggingManager::configurationLocked() && !UploadModeManager::isActive() && !migrationPending();
+  return paramStoresReady_() && !ImuInstallation::captureBusy.load() && !LoggingManager::configurationLocked() && !UploadModeManager::isActive() && !migrationPending();
 }
 bool ConfigManager::migrationPending() {
 #if BODAQS_PRODUCTION_RECORDING

@@ -14,6 +14,7 @@ struct RemoteImuBinding {
   bool orientationValid=false;
   bool compactPackets=false; // additive observation schema; legacy remains default
   bool sampleUnits=false; // v3 immutable units, retaining master-origin integrity
+  char installationDetails[1024]={};
   double mountingQuaternion[4]={1,0,0,0};
 };
 

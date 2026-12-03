@@ -12,7 +12,7 @@ from bodaqs_analysis.pipeline import load_bdq_session
 
 
 def recording(path, *, rate=3333, stop=True, corrupt=False, epoch=5,
-              terminal=1, claimed_profile=None, boot=9, first=0):
+              terminal=1, claimed_profile=None, boot=9, first=0, installation=None):
     profile = {3333: 1, 1667: 2, 833: 3}[rate]
     effective = bytearray(192)
     struct.pack_into('<HH', effective, 40, profile, 1)
@@ -59,6 +59,10 @@ def recording(path, *, rate=3333, stop=True, corrupt=False, epoch=5,
     evidence = descriptor('can0_timing', 3, 224, 'bodaqs.can_timing_evidence.v1',
                           evidence_layout, {12:'evidence_type',14:'stream_epoch',20:'source_segment_id',
                                             24:'related_sequence',200:'boundary_event_kind',208:'boundary_validity_flags'})
+    if installation is not None:
+        units['sensor_id'] = 'frame_imu_001'
+        units['mounting'] = {'domain': 'frame', 'end': 'none'}
+        units['acquisition'].update(installation)
     data = bytearray(472)
     struct.pack_into('<HBBIIHH', data, 0, 2, 1, 0, 9, 0, 1, 0)
     struct.pack_into('<HBB', data, 16, first, 5, 0x42)
@@ -145,3 +149,62 @@ def test_nonzero_start_does_not_invent_pre_session_loss(tmp_path):
     meta = session['meta']['secondary_streams']['can0_imu6_samples']
     assert meta['gaps'] == []
     assert meta['source_bounded_delivery'] == {'expected': 2, 'retained': 2, 'missing': 0}
+
+
+def accepted_installation():
+    effective = bytearray(192)
+    struct.pack_into('<HH', effective, 40, 1, 1)
+    struct.pack_into('<HH', effective, 44, 1, 1)
+    struct.pack_into('<IIII', effective, 48, 3333, 1, 3333, 1)
+    struct.pack_into('<IIII', effective, 72, 122, 125000, 7, 100)
+    return dict(orientation_status='accepted', known_mask=18,
+                effective_descriptor_hex=effective.hex(),
+                orientation_declaration={'plane': 'yz', 'normal_sign': 1},
+                mount_transform={'from': 'sensor_native', 'to': 'body_local',
+                                 'representation': 'rotation_matrix',
+                                 'matrix': [[0,-1,0],[1,0,0],[0,0,1]]},
+                orientation_calibration={'version': 1, 'method': 'stationary_plane_v1',
+                    'provider_uid': '42', 'endpoint': 'imu', 'axis_convention': 1,
+                    'binding': '16287662072942656611', 'sample_count': 13332,
+                    'captured_at_unix_ms': 0, 'timestamp_valid': False,
+                    'accel_magnitude_mean_g': 1, 'accel_magnitude_std_g': .001,
+                    'gyro_std_maximum_dps': .01, 'maximum_gyro_magnitude_dps': .1,
+                    'roll_deviation_deg': 0})
+
+
+def test_accepted_installation_adds_body_vectors_without_rotating_native_values(tmp_path):
+    session=load_bdq_session(recording(tmp_path/'aligned.bdq', installation=accepted_installation()))
+    frame=session['stream_dfs']['can0_imu6_samples']
+    assert frame.ax.tolist()==[-32768,100]
+    assert frame.body_accel_x_m_s2.iloc[1]==pytest.approx(1.91425808)
+    assert frame.body_accel_y_m_s2.iloc[1]==pytest.approx(.95712904)
+    assert frame.body_gyro_x_rad_s.iloc[1]==pytest.approx(-35*3.141592653589793/180)
+    assert frame.time_s.isna().all()
+    assert session['meta']['secondary_streams']['can0_imu6_samples']['installation_alignment']['state']=='accepted'
+
+
+@pytest.mark.parametrize('change', ['uid', 'binding', 'matrix', 'historical', 'unset', 'quality'])
+def test_invalid_installation_preserves_native_data_without_body_outputs(tmp_path, change):
+    installation=accepted_installation()
+    if change=='uid': installation['orientation_calibration']['provider_uid']='43'
+    elif change=='binding': installation['orientation_calibration']['binding']='1'
+    elif change=='matrix': installation['mount_transform']['matrix'][0]=[2,0,0]
+    elif change=='historical': installation['historical_mask']=2
+    elif change=='unset': installation['orientation_status']='unset'
+    elif change=='quality': installation['orientation_calibration']['roll_deviation_deg']=3
+    session=load_bdq_session(recording(tmp_path/'invalid.bdq', installation=installation))
+    frame=session['stream_dfs']['can0_imu6_samples']
+    assert frame.ax.tolist()==[-32768,100]
+    assert not any(c.startswith('body_') for c in frame.columns)
+    assert session['meta']['secondary_streams']['can0_imu6_samples']['installation_alignment']['state']=='unavailable'
+
+
+def test_legacy_transform_requires_opt_in_without_upgrading_provenance(tmp_path):
+    installation=accepted_installation();del installation['orientation_calibration']
+    path=recording(tmp_path/'legacy.bdq',installation=installation)
+    normal=load_bdq_session(path)
+    assert 'body_accel_x_m_s2' not in normal['stream_dfs']['can0_imu6_samples']
+    opted=load_bdq_session(path,allow_legacy_can_alignment=True)
+    assert opted['stream_dfs']['can0_imu6_samples'].body_accel_x_m_s2.iloc[1]==pytest.approx(1.91425808)
+    meta=opted['meta']['secondary_streams']['can0_imu6_samples']['installation_alignment']
+    assert meta['state']=='legacy_unverified' and meta['applied']
