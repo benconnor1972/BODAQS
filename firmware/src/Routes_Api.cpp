@@ -1396,6 +1396,9 @@ static bool applySensorJson_(WebServer& srv, JsonDocument& req, SensorSpec& sp) 
   for (JsonPairConst kv : params) {
     const char* key = kv.key().c_str();
     if (!key || !*key || strcasecmp(key, "output_id") == 0) continue;
+    if (SensorConfigEdit::protectedInstallationParam(key)) {
+      sendError_(srv, 400, "protected_orientation", "Use the installation capture or clear operation."); return false;
+    }
     if (strcasecmp(key, "units_label") == 0 || strcasecmp(key, "i2c_hz") == 0) continue;
     if (kv.value().isNull() || kv.value().is<JsonObjectConst>() || kv.value().is<JsonArrayConst>()) {
       sendError_(srv, 400, "invalid_sensor_params", "Sensor parameter must be a scalar value."); return false;

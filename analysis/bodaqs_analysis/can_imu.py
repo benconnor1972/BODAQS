@@ -8,6 +8,7 @@ import struct
 import pandas as pd
 
 from .can_imu_packets import AXES, read_can_imu_packets
+from .can_imu_alignment import apply_installation
 
 
 def _profile(source):
@@ -66,7 +67,7 @@ def _delivery(decoded):
     return dict(expected=expected, retained=len(unique), missing=expected-len(unique))
 
 
-def decode_can_imu_streams(path, catalog):
+def decode_can_imu_streams(path, catalog, *, allow_legacy_alignment=False):
     """Return sample frames, provenance and per-source warnings; never discard raw units."""
     frames, metadata, warnings = {}, {}, []
     for descriptor in catalog.get('streams', []):
@@ -95,10 +96,15 @@ def decode_can_imu_streams(path, catalog):
                 frame[axis + ('_g' if axis.startswith('a') else '_dps')] = frame[axis] * scaling[0 if axis.startswith('a') else 1]
         else:
             warnings.append(f'can_imu_scaling_unavailable:{key}')
+        alignment = apply_installation(frame, descriptor, scaling, allow_legacy=allow_legacy_alignment)
+        frame.attrs["installation_alignment"] = alignment
+        if not alignment.get("applied"):
+            warnings.append(f"can_imu_alignment_unavailable:{key}:{alignment['reason']}")
         frames[sample_key] = frame
         metadata[sample_key] = dict(
             decoded=True, source_stream=key, source_identity=dict(source),
             native_profile_hz=rate, clock_alignment={'state': 'unknown'},
+            installation_alignment=alignment,
             timing_status=decoded['timing_status'], gaps=decoded['gaps'],
             duplicates=decoded['duplicates'], ambiguous_packets=decoded['ambiguous_packets'],
             source_bounded_delivery=_delivery(decoded))

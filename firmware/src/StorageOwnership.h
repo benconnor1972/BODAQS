@@ -45,6 +45,7 @@ public:
   }
   State state() const { return state_.load(); }
   bool localAvailable() const { return state() == State::Local; }
+  uint32_t localUserCount() const { return localUsers_.load(); } // Observational leases, not OS descriptors.
 
 private:
   bool transition(State expected, State desired) {

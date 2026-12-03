@@ -1,4 +1,5 @@
 #include "HttpFileSender.h"
+#include "ResourceDiagnostics.h"
 
 #include "StorageFilesystem.h"
 #include "DebugLog.h"
@@ -87,13 +88,24 @@ static void sendRangeNotSatisfiable_(WebServer& srv, uint32_t total) {
 
 static bool writeClientChunk_(WiFiClient& client, const uint8_t* data, size_t len) {
   int fd = client.fd();
-  if (fd < 0 || !client.connected()) return false;
-
   size_t sent = 0;
+  auto fail = [&](const char* cause, int error) {
+    // WiFiClient is a shared-handle copy. Shutdown acts on the connection;
+    // stop() alone would only discard this copy until the owner retires it.
+    if (fd >= 0) shutdown(fd, SHUT_RDWR);
+    client.stop();
+    HTTPFILE_LOGW("write failed cause=%s errno=%d fd=%d sent=%u expected=%u\n",
+                  cause, error, fd, unsigned(sent), unsigned(len));
+    ResourceDiagnostics::memory("http_send_failed", true);
+    errno = error;
+    return false;
+  };
+  if (fd < 0 || !client.connected()) return fail("disconnected", ENOTCONN);
+
   uint32_t lastProgressMs = millis();
 
   while (sent < len) {
-    if (!client.connected()) return false;
+    if (!client.connected()) return fail("disconnected", ENOTCONN);
 
     fd_set writeSet;
     FD_ZERO(&writeSet);
@@ -105,14 +117,19 @@ static bool writeClientChunk_(WiFiClient& client, const uint8_t* data, size_t le
 
     const int ready = select(fd + 1, nullptr, &writeSet, nullptr, &timeout);
     if (ready < 0) {
-      client.stop();
-      return false;
+      const int error = errno;
+      if (error == EINTR) {
+        if ((uint32_t)(millis() - lastProgressMs) >= kWriteStallTimeoutMs)
+          return fail("select_stall", error);
+        delay(0);
+        continue;
+      }
+      return fail("select_error", error);
     }
 
     if (ready == 0 || !FD_ISSET(fd, &writeSet)) {
       if ((uint32_t)(millis() - lastProgressMs) >= kWriteStallTimeoutMs) {
-        client.stop();
-        return false;
+        return fail("write_stall", ETIMEDOUT);
       }
       delay(0);
       continue;
@@ -127,15 +144,13 @@ static bool writeClientChunk_(WiFiClient& client, const uint8_t* data, size_t le
 
     if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
       if ((uint32_t)(millis() - lastProgressMs) >= kWriteStallTimeoutMs) {
-        client.stop();
-        return false;
+        return fail("write_stall", ETIMEDOUT);
       }
       delay(0);
       continue;
     }
 
-    client.stop();
-    return false;
+    return fail("send_error", n < 0 ? errno : EPIPE);
   }
 
   return true;
@@ -144,6 +159,46 @@ static bool writeClientChunk_(WiFiClient& client, const uint8_t* data, size_t le
 } // namespace
 
 namespace HttpFileSender {
+
+void CheckedWebServer::close() {
+  _currentClient.stop(); // Retire a partial/idle request before Wi-Fi is shut down.
+  _chunked = false;
+  WebServer::close();
+}
+
+size_t CheckedWebServer::_currentClientWrite(const char* data, size_t len) {
+  if (writeResponseChunk(*this, data, len)) return len;
+  _currentClient.stop(); // Clear the server-owned reference, not another copy.
+  _chunked = false; // Prevent SDK finalization from appending to a failed response.
+  return 0;
+}
+
+size_t CheckedWebServer::_currentClientWrite_P(const char* data, size_t len) {
+  // ESP32 flash constants are memory mapped; the socket copies the bytes.
+  return _currentClientWrite(data, len);
+}
+
+
+bool CheckedWebServer::sendContentChecked(const String& content) {
+  const size_t len = content.length();
+  const bool chunked = _chunked;
+  if (chunked) {
+    char prefix[2 * sizeof(size_t) + 3];
+    const int size = snprintf(prefix, sizeof(prefix), "%x\r\n", unsigned(len));
+    if (_currentClientWrite(prefix, size_t(size)) != size_t(size)) return false;
+  }
+  if (len && _currentClientWrite(content.c_str(), len) != len) return false;
+  if (chunked) {
+    if (_currentClientWrite("\r\n", 2) != 2) return false;
+    if (len == 0) _chunked = false;
+  }
+  return true;
+}
+
+bool responseOpen(WebServer& srv) {
+  WiFiClient client = srv.client();
+  return client.fd() >= 0 && client.connected();
+}
 
 bool writeResponseChunk(WebServer& srv, const void* data, size_t len) {
   if (len == 0) return true;
@@ -156,11 +211,13 @@ bool sendText(WebServer& srv,
               const String& contentType,
               const String& body,
               const String& cacheControl) {
+  ResourceDiagnostics::HttpResponse diagnostic(statusCode,body.length());
   if (cacheControl.length()) {
     srv.sendHeader(F("Cache-Control"), cacheControl);
   }
   srv.setContentLength(body.length());
   srv.send(statusCode, contentType, "");
+  if (!responseOpen(srv)) return false;
 
   static constexpr size_t kChunkSize = 2048;
   size_t offset = 0;
@@ -172,6 +229,7 @@ bool sendText(WebServer& srv,
     offset += n;
     delay(0);
   }
+  diagnostic.complete();
   return true;
 }
 

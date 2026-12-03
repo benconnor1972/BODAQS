@@ -1,4 +1,5 @@
 #include "WiFiManager.h"
+#include "ResourceDiagnostics.h"
 #include "ConfigManager.h"
 #include "UploadModeManager.h"
 #include <esp_wifi.h>
@@ -458,6 +459,7 @@ void WiFiManager::begin(IsLoggingActiveFn isLoggingFn) {
   s_prevEnabledBeforeRtcSync = false;
   s_forceNetworkRtcSync = false;
 
+  ResourceDiagnostics::begin();
   WiFi.persistent(false);       // don’t touch NVS
   hardOff_("begin");
 
@@ -649,6 +651,7 @@ void WiFiManager::loop() {
       break;
     }
   }
+  ResourceDiagnostics::service(s_state==WiFiMgrState::AP_ONLINE);
 }
 
 
@@ -689,6 +692,7 @@ void WiFiManager::disable() {
   s_prevEnabledBeforeRtcSync = false;
   s_forceNetworkRtcSync = false;
   hardOff_("disable");
+  ResourceDiagnostics::memory("wifi_disabled");
 
   enterOff_();
   notifyUi_();
@@ -981,6 +985,7 @@ void WiFiManager::startAccessPoint_() {
     password = F("bodaqslogger");
   }
 
+  ResourceDiagnostics::memory("ap_before_start",true);
   wifiDiag_("startAccessPoint");
   if (!WiFi.mode(WIFI_AP)) {
     WIFI_LOGE("startAccessPoint_: WiFi.mode(WIFI_AP) failed\n");
@@ -1001,6 +1006,7 @@ void WiFiManager::startAccessPoint_() {
     return;
   }
 
+  ResourceDiagnostics::memory("ap_after_start");
   s_currSsid = ssid;
   s_currRssi = 0;
   s_state = WiFiMgrState::AP_ONLINE;

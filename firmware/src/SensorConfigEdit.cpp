@@ -119,24 +119,32 @@ bool validateSensorEdit_(const LoggerConfig& cfg, char* error, size_t capacity) 
 }
 
 SensorConfigEdit::Result SensorConfigEdit::commit(
-    const LoggerConfig& config, char* error, size_t capacity) {
+    const LoggerConfig& config, char* error, size_t capacity, bool deferRuntime) {
   if (error && capacity) error[0] = '\0';
-  if (!ready() || ConfigManager::migrationPending() || LoggingManager::configurationLocked() || UploadModeManager::isActive()) {
+  if (!ready() || ImuInstallation::captureBusy.load() || ConfigManager::migrationPending() || LoggingManager::configurationLocked() || UploadModeManager::isActive()) {
     snprintf(error, capacity, "Configuration edit unavailable while recording/uploading or out of memory");
     return Result::Locked;
   }
+  if (!prepareInstallationEdit_(config,error,capacity)) return Result::Invalid;
   if (!validateSensorEdit_(config, error, capacity)) return Result::Invalid;
   if (!ConfigManager::save(config)) {
     snprintf(error, capacity, "Failed to save sensor configuration");
     return Result::SaveFailed;
   }
   saved_ = true;
+  if(deferRuntime) {
+    applicationError_[0]='\0';
+    deferredState_=state_;state_=nullptr;
+    deferredPending_.store(true,std::memory_order_release);
+    return Result::Queued;
+  }
   const LoggerConfig& saved = ConfigManager::get();
   if (!SensorManager::rebuildFromConfig(saved, error, capacity)) return Result::SavedNotApplied;
   restoreLocalRuntimeMutes_();
   CanMasterManager::scheduleConfigurationReconciliation();
   const uint16_t rate = AnalogInputManager::configureFromConfig(saved, saved.sampleRateHz);
   StorageManager_setSampleRate(rate);
+  applicationError_[0]='\0';
   LoggingManager::refreshConfigurationStatus();
   return Result::Applied;
 }

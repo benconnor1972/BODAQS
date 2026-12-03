@@ -341,6 +341,18 @@ static void measurementFailureSplit() {
  puts("actual measurement adapter separates failed bus transfer from invalid reply: PASS");
 }
 int main() {
+ reset();
+ const auto beforeSettingsProbe=CanMasterManager::diagnostics().probeAttempts;
+ CanMasterManager::applyConfig(config);
+ assert(CanMasterManager::diagnostics().probeAttempts==beforeSettingsProbe);
+ config.canMasterMode=CanMasterMode::Off;CanMasterManager::applyConfig(config);
+ assert(CanMasterManager::diagnostics().state==CanMasterManager::State::Disabled);
+ config.canMasterMode=CanMasterMode::Auto;CanMasterManager::applyConfig(config);
+ assert(CanMasterManager::diagnostics().probeAttempts==beforeSettingsProbe);
+ CanMasterManager::loop();
+ assert(CanMasterManager::diagnostics().probeAttempts>beforeSettingsProbe);
+ assert(CanMasterManager::diagnostics().state==CanMasterManager::State::Present);
+ puts("unrelated configuration saves avoid reprobe; enabled mode probes from background loop: PASS");
 #if defined(BODAQS_MEASUREMENT_REPLY_CAPTURE) && BODAQS_MEASUREMENT_REPLY_CAPTURE
  reset();ImuFlowDiagnostics::reset(456,clockMs);
  assert(CanMasterManager::enterMeasurementMode(123,456));

@@ -1,3 +1,5 @@
+#include "CanImuCapture.h"
+#include "SensorConfigEdit.h"
 #include "DeviceRestart.h"
 #include "MenuSystem.h"
 #include "UI.h"
@@ -148,7 +150,10 @@ namespace {
     OrientationPlane,
     OrientationNormal,
     OrientationReady,
-    OrientationResult
+    OrientationResult,
+    CanWaiting,
+    CanCapturing,
+    CanResult
   };
 
   static uint8_t    s_calSel     = 0;              // selected sensor index
@@ -210,6 +215,7 @@ namespace {
   static void drawUploadStatus_();
   static void toggleUploadModeFromMenu_();
   static void redraw_();
+  static bool isCanImu_(uint8_t index);
   static void drawCalibSensors_();
   static void drawCalibDetail_();
   static void drawSagHelper_();
@@ -584,7 +590,7 @@ namespace {
       SensorSpec sp; if (!ConfigManager::getSensorSpec(i, sp)) continue;
       Sensor* s = SensorManager::at(i);
       CalModeMask mask = s ? s->allowedCalMask() : 0;
-      const bool orientation = s && s->supportsImuOrientationCalibration();
+      const bool orientation = isCanImu_(i) || (s && s->supportsImuOrientationCalibration());
 
       String line;
       line.reserve(28);
@@ -615,6 +621,83 @@ namespace {
     DisplayManager::present();
   }
 
+  static uint32_t s_canCaptureOperation=0,s_canWaitingAt=0;
+  static uint64_t s_canWaitingBinding=0;
+  static bool isCanImu_(uint8_t index) {
+    SensorSpec spec;return ConfigManager::getSensorSpec(index,spec) && spec.type==SensorType::LSM6DSO32XImu;
+  }
+  static void drawCanOrientation_() {
+    const auto capture=CanImuCapture::status();String first,second;
+    switch(s_calUiPhase) {
+      case CalUiPhase::OrientationPlane:
+        UI::oledText(0,12,String(s_calOptSel==0?"> ":"  ")+"Plane XY");
+        UI::oledText(0,22,String(s_calOptSel==1?"> ":"  ")+"Plane YZ");
+        UI::oledText(0,32,String(s_calOptSel==2?"> ":"  ")+"Plane XZ");return;
+      case CalUiPhase::OrientationNormal:first="+normal points left";second="-normal points left";break;
+      case CalUiPhase::OrientationReady:first="Capture + save";second="Back";UI::oledText(0,44,"Level + upright");UI::oledText(0,54,"Steering straight");break;
+      case CalUiPhase::CanWaiting:
+        first="Cancel capture";second="Back";UI::oledText(0,44,"Waiting for node");break;
+      case CalUiPhase::CanCapturing:
+        first="Cancel capture";second="Back";
+        UI::oledText(0,34,CanImuCapture::phaseName(capture.phase));
+        UI::oledText(0,44,String("Samples ")+String(capture.samples));break;
+      case CalUiPhase::CanResult:first="Retry";second="Back";
+        UI::oledText(0,34,CanImuCapture::phaseName(capture.phase));
+        UI::oledText(0,44,String("Reject ")+String(capture.result.rejectionMask));break;
+      default:{
+        first="Set orientation";second="Clear alignment";SensorSpec spec;
+        if(ConfigManager::getSensorSpec(s_calSel,spec)) {
+          bool saved=false;spec.params.getBool("orient_valid",saved);
+          const bool evidence=CanImuInstallation::unsignedValue(spec,"orient_ver")==1;
+          UI::oledText(0,44,saved && evidence?"Saved; check at use":saved?"Legacy: recapture":"Orientation unset");
+        }
+        break;
+      }
+    }
+    UI::oledText(0,12,String(s_calOptSel==0?"> ":"  ")+first);
+    UI::oledText(0,22,String(s_calOptSel==1?"> ":"  ")+second);
+  }
+  static bool activateCanOrientation_() {
+    char error[128]={};
+    if(s_calUiPhase==CalUiPhase::CanWaiting){s_calUiPhase=CalUiPhase::Idle;s_calOptSel=0;return true;}
+    if(s_calUiPhase==CalUiPhase::CanCapturing) {
+      CanImuCapture::cancel(s_calSel,s_canCaptureOperation);return true;
+    }
+    if(LoggingManager::configurationLocked()){UI::toastModal("Configuration locked",1500,1);return true;}
+    switch(s_calUiPhase) {
+      case CalUiPhase::Idle:
+        if(s_calOptSel==0)s_calUiPhase=CalUiPhase::OrientationPlane;
+        else if(!CanImuCapture::clear(s_calSel,error,sizeof error))UI::toastModal(error,2000,1);
+        else UI::toastModal("Alignment cleared",1500,1);
+        break;
+      case CalUiPhase::OrientationPlane:
+        s_orientationPlane=s_calOptSel==0?ImuInstallationPlane::XY:s_calOptSel==1?ImuInstallationPlane::YZ:ImuInstallationPlane::XZ;
+        s_calUiPhase=CalUiPhase::OrientationNormal;break;
+      case CalUiPhase::OrientationNormal:
+        s_orientationNormalSign=s_calOptSel==0?1:-1;s_calUiPhase=CalUiPhase::OrientationReady;break;
+      case CalUiPhase::OrientationReady:
+        if(s_calOptSel!=0){s_calUiPhase=CalUiPhase::Idle;break;}
+        {
+          // Declare through the ordinary shared editor before starting capture.
+          SensorConfigEdit edit;LoggerConfig config=ConfigManager::get();SensorSpec spec;
+          if(!edit.ready() || !config.getSensorSpec(s_calSel,spec) ||
+             !spec.params.set("orient_plane",ImuOrientation::planeKey(s_orientationPlane)) ||
+             !spec.params.setInt("orient_normal_sign",s_orientationNormalSign)) {UI::toastModal("Declaration unavailable",2000,1);return true;}
+          const auto saved=edit.commit(config,error,sizeof error);
+          if(saved!=SensorConfigEdit::Result::Applied && saved!=SensorConfigEdit::Result::SavedNotApplied){UI::toastModal(error,2000,1);return true;}
+        }
+        {
+          SensorSpec saved;ConfigManager::getSensorSpec(s_calSel,saved);
+          s_canWaitingBinding=CanImuInstallation::binding(saved,1);s_canWaitingAt=millis();
+          s_calUiPhase=CalUiPhase::CanWaiting;
+        }
+        break;
+      case CalUiPhase::CanResult:s_calUiPhase=s_calOptSel==0?CalUiPhase::OrientationReady:CalUiPhase::Idle;break;
+      default:s_calUiPhase=CalUiPhase::Idle;break;
+    }
+    s_calOptSel=0;return true;
+  }
+
   // --- Calibration: Detail for one sensor (phased UI) ---
   static void drawCalibDetail_() {
     if ((long)(s_deferUiUntilMs - millis()) > 0) return;  // toast visible, skip repaint
@@ -622,6 +705,9 @@ namespace {
 
     const uint8_t idx = s_calSel;
     SensorSpec sp; (void)ConfigManager::getSensorSpec(idx, sp);
+    if(isCanImu_(idx)) {
+      UI::oledText(0,0,String("CAN: ")+sp.name);drawCanOrientation_();DisplayManager::present();return;
+    }
     Sensor* s = SensorManager::at(idx);
     if (!s) { UI::oledText(0, 0, "No sensor"); DisplayManager::present(); return; }
 
@@ -1134,6 +1220,7 @@ namespace {
         return true;
 
       case State::CalibDetail: {
+        if(isCanImu_(s_calSel)){activateCanOrientation_();drawCalibDetail_();return true;}
         if(LoggingManager::configurationLocked() || ConfigManager::migrationPending()) {
           UI::toastModal("Configuration locked",1500,1);return true;
         }
@@ -2079,6 +2166,14 @@ void MenuSystem::onNav(Dir d, ButtonEvent ev) {
     }
 
     case State::CalibDetail: {
+      if(isCanImu_(s_calSel)) {
+        const uint8_t rows=s_calUiPhase==CalUiPhase::OrientationPlane?3:2;
+        if(d==Dir::Left){if(s_calUiPhase==CalUiPhase::CanCapturing)CanImuCapture::cancel(s_calSel,s_canCaptureOperation);s_state=State::CalibSensors;s_calUiPhase=CalUiPhase::Idle;drawCalibSensors_();return;}
+        if(d==Dir::Up && s_calOptSel)s_calOptSel--;
+        if(d==Dir::Down && s_calOptSel+1<rows)s_calOptSel++;
+        if((d==Dir::Enter || d==Dir::Right) && ev==BUTTON_PRESSED)activateCanOrientation_();
+        drawCalibDetail_();return;
+      }
       Sensor* s = SensorManager::at(s_calSel);
       if (!s) { s_state = State::CalibSensors; s_calUiPhase = CalUiPhase::Idle; drawCalibSensors_(); return; }
 
@@ -2139,6 +2234,24 @@ void MenuSystem::navDown()  { onNav(Dir::Down,  BUTTON_PRESSED); }
 void MenuSystem::select()   { onNav(Dir::Enter, BUTTON_PRESSED); }
 
 void MenuSystem::loop() {
+  if(s_state==State::CalibDetail && isCanImu_(s_calSel) && s_calUiPhase==CalUiPhase::CanWaiting) {
+    touch();SensorSpec spec;ConfigManager::getSensorSpec(s_calSel,spec);
+    if(CanImuInstallation::binding(spec,1)!=s_canWaitingBinding || uint32_t(millis()-s_canWaitingAt)>=10000) {
+      s_calUiPhase=CalUiPhase::OrientationReady;UI::toastModal("Node not ready or declaration changed",2000,1);drawCalibDetail_();
+    } else if(CanMasterManager::configurationReconciled(sensorAssignment(spec,nullptr).provider.index)) {
+      char error[128];
+      if(CanImuCapture::start(s_calSel,error,sizeof error)){s_canCaptureOperation=CanImuCapture::status().operation;s_calUiPhase=CalUiPhase::CanCapturing;}
+      else {s_calUiPhase=CalUiPhase::OrientationReady;UI::toastModal(error,2000,1);}
+      drawCalibDetail_();
+    }
+  }
+  if(s_state==State::CalibDetail && isCanImu_(s_calSel) && s_calUiPhase==CalUiPhase::CanCapturing) {
+    const auto capture=CanImuCapture::status();
+    if(capture.operation==s_canCaptureOperation && !capture.busy)s_calUiPhase=CalUiPhase::CanResult;
+    static uint32_t nextCaptureRedraw=0;
+    if(int32_t(millis()-nextCaptureRedraw)>=0){nextCaptureRedraw=millis()+500;drawCalibDetail_();}
+    touch();
+  }
   if (s_state == State::Inactive) return;
   if (s_state == State::UploadStatus && UploadModeManager::usbEnabled()) {
 #if defined(BODAQS_USB_DIAGNOSTICS)

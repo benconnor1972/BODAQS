@@ -20,6 +20,7 @@
 #include "Routes_Config.h"
 #include "Routes_Api.h"
 #include "Routes_Static.h"
+#include "HttpFileSender.h"
 #include "HtmlUtil.h"
 #include "DebugLog.h"
 using namespace HtmlUtil;
@@ -31,7 +32,7 @@ using namespace HtmlUtil;
 
 
 // --- Module state ---
-static WebServer* g_server = nullptr;
+static HttpFileSender::CheckedWebServer* g_server = nullptr;
 static WebServerManager::IsLoggingFn g_isLogging = nullptr;
 static bool g_running = false;
 
@@ -170,8 +171,6 @@ bool WebServerManager::start() {
 
 
 void WebServerManager::stop() {
-  if (!g_running) return;
-
   if (g_server) {
     g_server->stop();     // if available in your core; safe to call if it exists
   }
@@ -183,7 +182,7 @@ bool WebServerManager::isRunning() { return g_running; }
 bool WebServerManager::prepareServer_() {
   if (g_server) return true;
 
-  g_server = new (std::nothrow) WebServer(80);
+  g_server = new (std::nothrow) HttpFileSender::CheckedWebServer(80);
   if (!g_server) {
     WS_LOGE("prepareServer: WebServer allocation failed\n");
     return false;

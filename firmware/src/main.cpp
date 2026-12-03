@@ -1,3 +1,4 @@
+#include "CanImuCapture.h"
 #include "CpuOccupancy.h"
 #include "BacklogBalance.h"
 #include "StoragePathProbe.h"
@@ -18,6 +19,7 @@
 #include "ButtonBindingTable.h"
 #include "Sensor.h"
 #include "SensorManager.h"
+#include "SensorConfigEdit.h"
 #include "AnalogPotSensor.h"
 #include "DebugLog.h"
 #include "MenuSystem.h"
@@ -488,6 +490,8 @@ void loop() {
   UploadModeManager::loop();
   StorageManager_loop();       
   WebServerManager::loop();
+  SensorConfigEdit::serviceApplication();
+  CanImuCapture::service();
   LoggingManager::loop();
   CanMasterManager::loop();
   UI::loop();

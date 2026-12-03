@@ -1,3 +1,4 @@
+#include "I2CServiceProbe.h"
 #include "RecordingFeatures.h"
 #include "CpuOccupancy.h"
 #include <Arduino.h>
@@ -18,6 +19,7 @@
 #include "DisplayManager.h"
 #include "AnalogPotSensor.h"
 #include "SensorManager.h"
+#include "SensorConfigEdit.h"
 #include "I2CManager.h"
 #include "I2CBusScheduler.h"
 #include "Rates.h"
@@ -743,7 +745,7 @@ void LoggingManager::cancelStart() {
 LoggingManager::LifecycleState LoggingManager::lifecycleState() { return s_lifecycle.state(); }
 const char* LoggingManager::lifecycleStateName() { return RecordingLifecycle::name(lifecycleState()); }
 bool LoggingManager::configurationLocked() {
-  return s_lifecycle.busy() || CanMasterManager::recordingHandoffActive()
+  return ImuInstallation::captureBusy.load() || SensorConfigEdit::applicationPending() || s_lifecycle.busy() || CanMasterManager::recordingHandoffActive()
 #if defined(ESP32)
       || StorageManager_recordingIoPending()
 #endif
@@ -838,7 +840,8 @@ void LoggingManager::loop() {
     const auto allocation=StorageManager_recordingAllocation();
     const size_t storageBytes=allocation.primaryQueueBytes+allocation.workspaceBytes+
         allocation.outputBufferBytes+allocation.catalogPeakBytes+allocation.primaryColumnsPeakBytes+
-        allocation.metadataPayloadBytes+allocation.staticStateBytes+allocation.storageTaskStackBytes;
+        allocation.metadataPayloadBytes+allocation.staticStateBytes+allocation.storageTaskStackBytes+
+        allocation.descriptorBytes;
     if(!RemoteImuRecording::resourcesReady(storageBytes)) {
       stop(StopReason::StartFailure,"remote_resources_unavailable");return;
     }
@@ -1559,6 +1562,9 @@ void LoggingManager::finishStorageStop() {
 #endif
   // Recovery is deliberately later than StorageManager_stopLog(): the BDQ
   // final summary must observe the session's original sensor diagnostics.
+#if BODAQS_I2C_SERVICE_PROBE
+  I2CServiceProbe::report();
+#endif
   SensorManager::onLoggingFinalized();
   PowerManager::restoreCpuFreqAfterLogging();
   WiFiManager::resumeAfterLogging();

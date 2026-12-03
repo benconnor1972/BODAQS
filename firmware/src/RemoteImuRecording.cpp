@@ -3,6 +3,7 @@
 #include "RemoteImuRecording.h"
 #include "RecordingReadiness.h"
 #include "Lsm6dso32xConfig.h"
+#include "CanImuInstallation.h"
 #include "RemoteImuStream.h"
 #include "ImuFlowDiagnostics.h"
 #include "AcquisitionControl.h"
@@ -140,12 +141,17 @@ bool configure(const SensorSpec& chosen,uint64_t sharedRecord,uint64_t sharedCon
   record=sharedRecord;recordContext=sharedContext;
   b.profileId=Lsm6dso32xConfig::profileId(chosen);
   b.recording=record;b.context=sharedContext;std::memcpy(b.effective,endpoint.effective,192);
-  String text=chosen.name;chosen.params.get("imu_id",text);std::snprintf(b.sensorId,sizeof b.sensorId,"%s",text.c_str());
+  String text="frame_imu_001";chosen.params.get("imu_id",text);std::snprintf(b.sensorId,sizeof b.sensorId,"%s",text.c_str());
   text="";chosen.params.get("mount_point",text);std::snprintf(b.mountPoint,sizeof b.mountPoint,"%s",text.c_str());
   text="";chosen.params.get("calibration_ref",text);std::snprintf(b.calibrationRef,sizeof b.calibrationRef,"%s",text.c_str());
   text="frame";chosen.params.get("domain",text);std::snprintf(b.domain,sizeof b.domain,"%s",text.c_str());
   text="none";chosen.params.get("end",text);std::snprintf(b.end,sizeof b.end,"%s",text.c_str());
-  chosen.params.getBool("orient_valid",b.orientationValid);
+  const bool axisVerified=(BdqV2Format::getU32(b.effective+12)&18u)==18u && !(BdqV2Format::getU32(b.effective+16)&18u) &&
+      BdqV2Format::getU32(b.effective+72) && BdqV2Format::getU32(b.effective+76) &&
+      BdqV2Format::getU32(b.effective+80) && BdqV2Format::getU32(b.effective+84);
+  const uint16_t axis=BdqV2Format::getU16(b.effective+46);
+  b.orientationValid=axisVerified && CanImuInstallation::current(chosen,b.uid,axis);
+  if(!CanImuInstallation::metadata(chosen,b.uid,axis,axisVerified,b.installationDetails,sizeof b.installationDetails)) {fault=true;return true;}
   const char* quaternionKeys[]={"orient_qw","orient_qx","orient_qy","orient_qz"};
   if(b.orientationValid) for(unsigned i=0;i<4;++i)
     if(!chosen.params.getFloat(quaternionKeys[i],b.mountingQuaternion[i])) {fault=true;return true;}

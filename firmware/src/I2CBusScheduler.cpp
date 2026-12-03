@@ -1,3 +1,4 @@
+#include "I2CServiceProbe.h"
 #include "I2CBusScheduler.h"
 
 #include <string.h>
@@ -27,16 +28,18 @@ static constexpr uint8_t kMaxClients = I2CBusSchedulerTimingStats::kMaxClients;
 static constexpr uint16_t kDefaultTargetRateHz = 100;
 static constexpr uint16_t kMaxTargetRateHz = 1000;
 static constexpr uint32_t kMutedClientBackoffUs = 250000UL;
-static constexpr int64_t kCoarseSleepThresholdUs = 1500;
-static constexpr int64_t kFineSleepThresholdUs = 250;
-static constexpr int64_t kFineSleepGuardUs = 100;
-static constexpr int64_t kFineSleepMaxUs = 500;
 static constexpr uint32_t kStopWaitMs = 1500;
 static constexpr uint32_t kTaskStackBytes = 4096;
 static constexpr uint32_t kLoadWindowUs = 1000000UL;
-// Match Arduino loopTask so sustained I2C work cannot starve storage service
-// on the same core. Acquisition deadlines are still driven by nextDueUs.
-static constexpr UBaseType_t kTaskPriority = 1;
+// Absolute-deadline waits block the worker; priority applies to acquisition
+// work, never a fine spin. Keep P2 as the control; trials opt in explicitly.
+#ifndef BODAQS_I2C_TASK_PRIORITY
+#define BODAQS_I2C_TASK_PRIORITY 2
+#endif
+static_assert(BODAQS_I2C_TASK_PRIORITY > 0 &&
+              BODAQS_I2C_TASK_PRIORITY < configMAX_PRIORITIES,
+              "I2C worker priority must fit the FreeRTOS priority range");
+static constexpr UBaseType_t kTaskPriority = BODAQS_I2C_TASK_PRIORITY;
 static constexpr BaseType_t kTaskCore = 1;
 
 struct ClientSlot {
@@ -88,6 +91,32 @@ uint8_t s_nextTieStart[kMaxBuses] {};
 
 #if defined(ESP32)
 TaskHandle_t s_tasks[kMaxBuses] = { nullptr, nullptr };
+esp_timer_handle_t s_wakeTimers[kMaxBuses] {};
+TaskHandle_t s_wakeTasks[kMaxBuses] {};
+#if BODAQS_I2C_SERVICE_PROBE
+uint64_t s_callbackUs[kMaxBuses] {};
+#endif
+// Serialize notification with retirement so a delayed callback cannot notify
+// a task which has already deleted itself. Timers persist across sessions.
+portMUX_TYPE s_wakeMux = portMUX_INITIALIZER_UNLOCKED;
+
+void notifyWorker_(uint8_t bus) {
+  portENTER_CRITICAL(&s_wakeMux);
+  if (s_wakeTasks[bus]) xTaskNotifyGive(s_wakeTasks[bus]);
+  portEXIT_CRITICAL(&s_wakeMux);
+}
+
+void wakeTimer_(void* argument) {
+  const uint8_t bus=static_cast<uint8_t>(reinterpret_cast<uintptr_t>(argument));
+#if BODAQS_I2C_SERVICE_PROBE
+  portENTER_CRITICAL(&s_wakeMux);
+  s_callbackUs[bus]=static_cast<uint64_t>(esp_timer_get_time());
+  if(s_wakeTasks[bus]) xTaskNotifyGive(s_wakeTasks[bus]);
+  portEXIT_CRITICAL(&s_wakeMux);
+#else
+  notifyWorker_(bus);
+#endif
+}
 std::atomic<bool> s_run[kMaxBuses] { false, false };
 std::atomic<bool> s_retired[kMaxBuses] { true, true };
 
@@ -415,26 +444,44 @@ void initializeBusSchedule_(uint8_t bus, uint64_t nowUs) {
   }
 }
 
-void waitUntil_(uint64_t targetUs) {
-  for (;;) {
-    const int64_t remaining = (int64_t)targetUs - (int64_t)esp_timer_get_time();
-    if (remaining <= 0) return;
-
-    if (remaining > kCoarseSleepThresholdUs) {
-      vTaskDelay(1);
-    } else if (remaining > kFineSleepThresholdUs) {
-      int64_t delayUs = remaining - kFineSleepGuardUs;
-      if (delayUs > kFineSleepMaxUs) delayUs = kFineSleepMaxUs;
-      if (delayUs > 0) delayMicroseconds((uint32_t)delayUs);
-    } else {
-      return;
-    }
+void waitUntil_(uint8_t bus, uint64_t targetUs) {
+  (void)esp_timer_stop(s_wakeTimers[bus]);
+  // A stale notification is only a hint: the absolute deadline and run flag
+  // authorize progress. Recheck time after timer operations, not before them.
+  const uint64_t nowUs = static_cast<uint64_t>(esp_timer_get_time());
+  if (!s_run[bus].load(std::memory_order_acquire) || nowUs >= targetUs) return;
+#if BODAQS_I2C_SERVICE_PROBE
+  portENTER_CRITICAL(&s_wakeMux);s_callbackUs[bus]=0;portEXIT_CRITICAL(&s_wakeMux);
+#endif
+  if (esp_timer_start_once(s_wakeTimers[bus], targetUs - nowUs) != ESP_OK) {
+    // Never leave the worker waiting for an unarmed timer. The degraded path
+    // remains blocked and cancellable, with no fine spin or catch-up burst.
+    I2CSCHED_LOGW("bus%u deadline timer arm failed\n", (unsigned)bus);
+    while (s_run[bus].load(std::memory_order_acquire) &&
+           static_cast<uint64_t>(esp_timer_get_time()) < targetUs) vTaskDelay(1);
+    return;
   }
+  while (s_run[bus].load(std::memory_order_acquire) &&
+         static_cast<uint64_t>(esp_timer_get_time()) < targetUs) {
+    (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  }
+#if BODAQS_I2C_SERVICE_PROBE
+  const uint64_t resumed=static_cast<uint64_t>(esp_timer_get_time());
+  portENTER_CRITICAL(&s_wakeMux);const uint64_t callback=s_callbackUs[bus];portEXIT_CRITICAL(&s_wakeMux);
+  if(s_run[bus] && callback>=targetUs && resumed>=callback) {
+    I2CServiceProbe::record(bus,I2CServiceProbe::TimerLate,callback,callback-targetUs);
+    I2CServiceProbe::record(bus,I2CServiceProbe::ResumeLate,resumed,resumed-callback);
+  }
+#endif
+  (void)esp_timer_stop(s_wakeTimers[bus]);
 }
 
 #if defined(ESP32)
 void taskFn_(void* arg) {
   const uint8_t bus = (uint8_t)(uintptr_t)arg;
+  portENTER_CRITICAL(&s_wakeMux);
+  s_wakeTasks[bus] = xTaskGetCurrentTaskHandle();
+  portEXIT_CRITICAL(&s_wakeMux);
   I2CSCHED_LOGI("bus%u scheduler started policy=fixed_two_deferral fifo_service=whole base_priority=%u transfer_priority=%u\n",
                 (unsigned)bus, (unsigned)kTaskPriority, (unsigned)BODAQS_I2C_TRANSFER_PRIORITY);
 
@@ -448,7 +495,7 @@ void taskFn_(void* arg) {
     uint64_t earliestDueUs = nowUs + kMutedClientBackoffUs;
     ClientSlot* slot = nextDueClient_(bus, nowUs, earliestDueUs);
     if (!slot || !slot->client) {
-      waitUntil_(earliestDueUs);
+      waitUntil_(bus, earliestDueUs);
       continue;
     }
 
@@ -459,8 +506,10 @@ void taskFn_(void* arg) {
             bus, *slot, nowUs, priorityServiceAtUs)) {
       priorityDeferredSlot = slot;
       slot = priority;
-      waitUntil_(priorityServiceAtUs);
+      waitUntil_(bus, priorityServiceAtUs);
     }
+
+    if (!s_run[bus].load(std::memory_order_acquire)) break;
 
     const size_t slotIndex = static_cast<size_t>(slot - s_clients);
     if (slotIndex < kMaxClients) {
@@ -472,6 +521,9 @@ void taskFn_(void* arg) {
     const uint32_t periodUs = periodUsFor_(client);
     const uint64_t scheduledUs = slot->nextDueUs;
     const uint64_t acquireStartUs = static_cast<uint64_t>(esp_timer_get_time());
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::sampleStart(bus,scheduledUs,acquireStartUs);
+#endif
     const uint64_t startLatenessUs = acquireStartUs > scheduledUs
         ? acquireStartUs - scheduledUs
         : 0;
@@ -494,6 +546,9 @@ void taskFn_(void* arg) {
     const uint32_t acquireCompletedUs = micros();
     const uint32_t acquireUs =
         static_cast<uint32_t>(acquireCompletedUs - t0);
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::record(bus,I2CServiceProbe::Acquisition,static_cast<uint64_t>(esp_timer_get_time()),acquireUs);
+#endif
     if (ok) {
       if (slotIndex < kMaxClients) {
         const uint32_t previousSuccessfulEndUs =
@@ -599,7 +654,11 @@ void taskFn_(void* arg) {
   }
 
   if (bus < kMaxBuses) {
+    (void)esp_timer_stop(s_wakeTimers[bus]);
     s_run[bus] = false;
+    portENTER_CRITICAL(&s_wakeMux);
+    s_wakeTasks[bus] = nullptr;
+    portEXIT_CRITICAL(&s_wakeMux);
     s_tasks[bus] = nullptr;
     s_retired[bus].store(true, std::memory_order_release);
   }
@@ -657,6 +716,9 @@ bool start() {
 #if defined(ESP32)
   bool ready = true;
   if (!schedulerTasksActive_()) {
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::reset();
+#endif
     s_sessionStartUs = static_cast<uint64_t>(esp_timer_get_time());
     s_sessionEndUs = 0;
   }
@@ -667,6 +729,18 @@ bool start() {
       continue;
     }
 
+    if (!s_wakeTimers[bus]) {
+      esp_timer_create_args_t arguments {};
+      arguments.callback = wakeTimer_;
+      arguments.arg = reinterpret_cast<void*>(static_cast<uintptr_t>(bus));
+      arguments.dispatch_method = ESP_TIMER_TASK;
+      arguments.name = "i2c_deadline";
+      if (esp_timer_create(&arguments, &s_wakeTimers[bus]) != ESP_OK) {
+        ready = false;
+        I2CSCHED_LOGW("failed to reserve bus%u deadline timer\n", (unsigned)bus);
+        continue;
+      }
+    }
     s_retired[bus].store(false, std::memory_order_release);
     s_run[bus] = true;
     const BaseType_t ok = xTaskCreatePinnedToCore(
@@ -694,7 +768,10 @@ bool start() {
 
 void requestStop() {
 #if defined(ESP32)
-  for (uint8_t bus = 0; bus < kMaxBuses; ++bus) s_run[bus].store(false, std::memory_order_release);
+  for (uint8_t bus = 0; bus < kMaxBuses; ++bus) {
+    s_run[bus].store(false, std::memory_order_release);
+    notifyWorker_(bus);
+  }
 #endif
 }
 

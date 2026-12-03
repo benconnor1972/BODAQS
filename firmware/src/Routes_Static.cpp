@@ -1,6 +1,7 @@
 #include "Routes_Static.h"
 #include "WebAssets.h"
 #include "HttpFileSender.h"
+#include "ResourceDiagnostics.h"
 
 // ─────────────────────────────────────────────────────────────────
 // Routes_Static.cpp — serves /static/* from embedded flash assets
@@ -56,11 +57,12 @@ static void handleStaticRequest_(WebServer& srv) {
     return;
   }
 
+  ResourceDiagnostics::HttpResponse diagnostic(200,len);
   String contentType = contentTypeFor_(filename);
   srv.sendHeader(F("Cache-Control"), F("max-age=31536000"));
   srv.setContentLength(len);
   srv.send(200, contentType, "");
-  HttpFileSender::writeResponseChunk(srv, data, len);
+  if(HttpFileSender::writeResponseChunk(srv, data, len)) diagnostic.complete();
 }
 
 void registerStaticRoutes(WebServer& srv) {

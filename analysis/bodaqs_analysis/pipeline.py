@@ -944,6 +944,7 @@ def load_bdq_session(
     bdq_path: str | Path,
     *,
     timezone: Optional[str] = None,
+    allow_legacy_can_alignment: bool = False,
 ) -> Dict[str, Any]:
     """Load a self-contained BDQ compact binary log into a v0 Session dict."""
     p = Path(bdq_path)
@@ -982,7 +983,7 @@ def load_bdq_session(
         for error in info.detected_errors:
             _append_qc_warning(session, f"bdq_parser_warning:{error}")
     if info.header.format_major == 2:
-        can_frames, can_metadata, can_warnings = decode_can_imu_streams(p, info.stream_catalog)
+        can_frames, can_metadata, can_warnings = decode_can_imu_streams(p, info.stream_catalog, allow_legacy_alignment=allow_legacy_can_alignment)
         native_frames.update(can_frames)
         string_frames, string_metadata, string_warnings = reconstruct_string_pots(info.metadata, info.stream_catalog, native_frames)
         native_frames.update(string_frames)
