@@ -16,9 +16,17 @@ public:
     uint16_t flags=0;
     uint8_t fixType=0,satellites=0;
   };
-  bool begin(size_t capacity=128) {
+  struct ReceiverTimingStats {
+    uint32_t gapEvents=0,duplicates=0,discontinuities=0,maximumForwardDeltaMs=0;
+  };
+  ReceiverTimingStats receiverTiming() const {
+    return {gapEvents_.load(),duplicates_.load(),discontinuities_.load(),maximumForwardDeltaMs_.load()};
+  }
+  bool begin(size_t capacity=128,uint16_t rateHz=1) {
     if(active_ || pending() || !queue_.allocate(capacity)) return false;
     sequence_=pendingStatus_=0;capacity_=capacity;enqueued_=dequeued_=dropped_=highWater_=0;
+    gapEvents_=duplicates_=discontinuities_=maximumForwardDeltaMs_=0;
+    haveTow_=false;periodMs_=1000/(rateHz ? rateHz : 1);
     active_=true;return true;
   }
   void stop() {active_=false;}
@@ -32,6 +40,21 @@ public:
   }
   void observe(const Observation& p,uint32_t tickUs) {
     if(!active_) return;
+    // Receiver-time evidence precedes the recording queue, including queue drops.
+    constexpr uint32_t weekMs=604800000;
+    if(p.gpsTowMs>=weekMs) {increment_(discontinuities_);haveTow_=false;}
+    else {
+      if(haveTow_) {
+        const uint32_t delta=(p.gpsTowMs+weekMs-lastTowMs_)%weekMs;
+        if(!delta) increment_(duplicates_);
+        else if(delta>=weekMs/2) increment_(discontinuities_);
+        else {
+          if(delta>periodMs_) increment_(gapEvents_);
+          if(delta>maximumForwardDeltaMs_) maximumForwardDeltaMs_=delta;
+        }
+      }
+      lastTowMs_=p.gpsTowMs;haveTow_=true;
+    }
     Record r{};auto* b=r.bytes;
     BdqV2Format::putU32(b,sequence_++);BdqV2Format::putU32(b+4,tickUs);
     const bool valid=(p.flags&7)==3 && p.fixType>=2 && p.fixType<=4 &&
@@ -63,6 +86,9 @@ private:
   struct Record {uint8_t bytes[64];};
   DynamicSpscQueue<Record> queue_;
   std::atomic<uint32_t> enqueued_{0},dequeued_{0},dropped_{0},highWater_{0};
+  std::atomic<uint32_t> gapEvents_{0},duplicates_{0},discontinuities_{0},maximumForwardDeltaMs_{0};
+  uint32_t lastTowMs_=0,periodMs_=1000;
+  bool haveTow_=false;
   uint32_t capacity_=0,sequence_=0;
   uint16_t pendingStatus_=0;
   bool active_=false;

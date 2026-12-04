@@ -25,6 +25,9 @@ bool StorageManager_prepareTask();
 // ESP32: requests owner finalization and returns without waiting for SD.
 void StorageManager_stopLog();
 void StorageManager_loop();
+// Last step before MCU restart/sleep. Refuses recording, USB ownership or open
+// files; closes admission and unmounts on success. Do not resume work afterward.
+bool StorageManager_prepareForShutdown();
 void StorageManager_setCustomHeader(const char* csv);
 void StorageManager_logCsvDynamic(uint32_t sample_id, uint64_t ts_ms, const float* values, uint16_t n, bool mark);
 bool StorageManager_enqueueSample(

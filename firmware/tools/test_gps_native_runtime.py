@@ -38,12 +38,12 @@ constexpr TickType_t pdMS_TO_TICKS(uint32_t ms){return ms;}
 #include "FreeRTOS.h"
 using TaskHandle_t=void*;
 namespace GpsRuntime {
-inline bool failTask=false,retiring=false;
+inline bool failTask=false,retiring=false;inline unsigned priority=0;
 inline void (*entry)(void*)=nullptr;inline void* argument=nullptr;
 }
-inline int xTaskCreatePinnedToCore(void (*entry)(void*),const char*,uint32_t,void* arg,unsigned,TaskHandle_t* out,int) {
+inline int xTaskCreatePinnedToCore(void (*entry)(void*),const char*,uint32_t,void* arg,unsigned priority,TaskHandle_t* out,int) {
   if(GpsRuntime::failTask){*out=nullptr;return 0;}
-  GpsRuntime::entry=entry;GpsRuntime::argument=arg;*out=arg;return pdPASS;
+  GpsRuntime::priority=priority;GpsRuntime::entry=entry;GpsRuntime::argument=arg;*out=arg;return pdPASS;
 }
 inline void vTaskDelete(void*){}
 inline void vTaskDelay(TickType_t) {

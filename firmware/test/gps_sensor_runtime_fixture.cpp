@@ -26,11 +26,13 @@ uint32_t micros(){return uint32_t(millis())*1000;}
 class SFE_UBLOX_GNSS_SERIAL {
 public:
  bool fix=true,date=true,time=true;
+ bool outputOk=true,rateOk=true,autoOk=true;
+ unsigned outputCalls=0,rateCalls=0,autoCalls=0;
  bool begin(HardwareSerial&,uint16_t){return true;}
  bool getPVT(int){return false;}
- bool setUART1Output(int,int,uint16_t){return true;}
- bool setNavigationFrequency(int,int,uint16_t){return true;}
- bool setAutoPVT(bool,int,uint16_t){return true;}
+ bool setUART1Output(int,int,uint16_t){++outputCalls;return outputOk;}
+ bool setNavigationFrequency(int,int,uint16_t){++rateCalls;return rateOk;}
+ bool setAutoPVT(bool,int,uint16_t){++autoCalls;return autoOk;}
  bool getGnssFixOk(int){return fix;} bool getInvalidLlh(int){return false;}
  uint8_t getFixType(int){return fix?3:0;} uint8_t getSIV(int){return 12;}
  int32_t getLatitude(int){return -319512345;} int32_t getLongitude(int){return 1158612345;}
@@ -119,6 +121,33 @@ int main(int argc,char** argv) {
   return 0;
 #else
   startupFailureChecks();
+  {
+    DANF10NGpsSensor::Params p;p.name="gps_config";
+    DANF10NGpsSensor probe(p);probe.begin();assert(probe.initializeGnss_());
+    probe.m_initialized=false;probe.m_configSuccessMask=0;probe.m_configAttempts=0;
+    auto* receiver=probe.m_gnss;
+    receiver->outputOk=false;receiver->rateOk=false;receiver->autoOk=false;
+    const unsigned outputBefore=receiver->outputCalls;
+    assert(!probe.initializeGnss_());
+    SensorGpsStatus status;assert(probe.gpsStatus(status));assert(status.state==SensorGpsState::Error);
+    receiver->outputOk=true;receiver->autoOk=true;
+    assert(!probe.initializeGnss_());
+    receiver->rateOk=true;assert(probe.initializeGnss_());
+    assert(receiver->outputCalls==outputBefore+2); // successful settings are not rewritten
+    SensorRuntimeDiagnostics d;assert(probe.describeRuntimeDiagnostics(d));
+    assert(d.gpsConfigSuccessMask==7 && d.gpsConfigAttempts==3);
+    probe.m_initialized=false;probe.m_configSuccessMask=0;probe.m_configAttempts=0;
+    receiver->rateOk=false;
+    for(unsigned i=0;i<8;++i) assert(!probe.initializeGnss_());
+    assert(probe.describeRuntimeDiagnostics(d));
+    assert(d.gpsConfigAttempts==3 && d.gpsConfigSuccessMask==5);
+    probe.onLoggingStop();vTaskDelay(1);
+    char error[120]{};assert(probe.startLoggingSession(error,sizeof error));
+    receiver->rateOk=true;assert(probe.initializeGnss_());
+    assert(probe.describeRuntimeDiagnostics(d));assert(d.gpsConfigAttempts==1 && d.gpsConfigSuccessMask==7);
+    assert(GpsRuntime::priority==2);
+    probe.onLoggingStop();probe.onLoggingFinalized();assert(probe.shutdown());
+  }
   DANF10NGpsSensor::Params params;params.name="gps";params.qualityColumns=DANF10NGpsSensor::QualityColumns::Full;
   DANF10NGpsSensor sensor(params);sensor.begin();
   assert(sensor.initializeGnss_());

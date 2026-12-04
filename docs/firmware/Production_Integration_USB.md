@@ -150,3 +150,46 @@ coordinator/master lifecycle fixture reproduces the false alarm before this
 correction and additionally checks a reboot changing only the upper half.
 The original package remains immutable; this source correction needs a new image
 and a repeated physical START/STOP check.
+
+
+## Bounded read batching, 2026-12-04
+
+The operator baseline is a roughly 65 MB recording copied in 115 seconds
+(about 0.57 MB/s overall); Explorer also showed transient rates up to 1.39 MB/s.
+This is an end-to-end file copy, not a controlled uncached throughput measurement.
+
+Raw USB reads now fetch up to eight contiguous 512-byte sectors per SD command,
+using a dedicated 4 KB internal DMA staging buffer under the existing I/O lock.
+Aligned full-sector portions are batched; partial heads/tails use one-sector
+reads. USB buffers are not assumed SDMMC-DMA suitable. Writes retain their
+existing per-sector and partial read/modify/write behavior. Media bounds,
+connection epochs, ownership fencing and error reporting are retained. A failed
+batch ends the request without retry or copying that batch's bytes to USB.
+Static internal DMA storage increases by 3584 bytes; no per-transfer allocation
+or read-ahead cache is added, and recording's DMA buffer is not borrowed.
+
+`test_usb_transfer_runtime.py` exercises the actual transfer function and staging
+allocation against independent patterned SD data: aligned/multiple batches,
+unaligned destinations and partial head/tails, card end/out-of-range requests,
+read/write failures, stale epochs, disconnect, lock release, and unchanged writes.
+A 4 KB aligned read must issue one eight-sector command instead of eight commands.
+
+Physical validation: repeat the same recording copy to a fresh local filename,
+check its byte count/hash against the baseline copy and compare total elapsed
+time. Note that host cache can bias repeated copies; use an uncached read for
+stronger evidence. Keep Windows Eject before leaving upload mode. ESP32-S3's
+12 Mbit/s USB Full Speed ceiling remains; batching cannot match a modern direct
+card reader's bus speed. Earlier descriptor/Bluetooth failures remain a separate
+unresolved issue, with follow-ups in the filesystem durability audit.
+
+### Operator copy benchmark after batching
+
+For the same `261202_090343.bdq` recording (reported approximately 65 MB), the
+operator measured 82 seconds after batching versus 115 seconds before: 33 seconds
+saved, 28.7% lower elapsed time, and 40.2% higher average throughput (roughly
+0.79 MB/s versus 0.57 MB/s using the approximate file size). Explorer continued
+to show transient 1.39 MB/s peaks and alternating rates. This is one end-to-end
+before/after observation, not an uncached controlled benchmark; cache state and
+exact byte count were not controlled, and no post-copy hash comparison was
+supplied. It supports retaining the batching change without establishing the
+cause of all remaining throughput variation.

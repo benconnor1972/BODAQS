@@ -22,6 +22,7 @@ namespace {
 
 static constexpr uint8_t kDanf10nMaxUpdateHz = 10;
 static constexpr uint32_t kTaskRetryMs = 1000;
+static constexpr uint32_t kConfigMaxAttempts = 3;
 static constexpr uint32_t kTaskPollMs = 20;
 static constexpr uint32_t kTaskWebBackoffMs = 250;
 static constexpr uint32_t kTaskMutedSleepMs = 1000;
@@ -269,6 +270,9 @@ void DANF10NGpsSensor::begin() {
 #endif
 
   m_initialized = false;
+  m_receiverDetected = false;
+  m_configSuccessMask = 0;
+  m_configAttempts = 0;
   m_warnedNoUart = false;
   m_warnedInit = false;
   m_snapshot = Snapshot{};
@@ -414,6 +418,7 @@ bool DANF10NGpsSensor::startTask_() {
     xSemaphoreGive(m_mutex);
     return false;
   }
+  if (!m_initialized) m_configAttempts = 0;
   m_taskRun = true;
   TaskHandle_t task = nullptr;
   ResourceDiagnostics::memory("gps_before_task");
@@ -422,7 +427,7 @@ bool DANF10NGpsSensor::startTask_() {
     "GpsTask",
     kGpsTaskStackBytes,
     this,
-    1,
+    2,
     &task,
     kGpsTaskCore);
   if (ok != pdPASS) {
@@ -527,7 +532,7 @@ bool DANF10NGpsSensor::initializeGnss_() {
     }
   }
 
-  if (!m_gnss->begin(*m_serial, m_beginMaxWaitMs)) {
+  if (!m_receiverDetected && !m_gnss->begin(*m_serial, m_beginMaxWaitMs)) {
     if (!m_warnedInit) {
       GPS_LOGW("sensor '%s': DAN-F10N not detected on UART%u; retrying in background\n",
                name(), (unsigned)m_uartPort);
@@ -536,15 +541,24 @@ bool DANF10NGpsSensor::initializeGnss_() {
     return false;
   }
 
-  const bool outputOk = m_gnss->setUART1Output(COM_TYPE_UBX, VAL_LAYER_RAM, m_configMaxWaitMs);
-  const bool rateOk = m_gnss->setNavigationFrequency(m_updateRateHz, VAL_LAYER_RAM, m_configMaxWaitMs);
-  const bool autoOk = m_gnss->setAutoPVT(true, VAL_LAYER_RAM, m_configMaxWaitMs);
+  m_receiverDetected = true;
+  if (m_configAttempts >= kConfigMaxAttempts) return false;
+  ++m_configAttempts;
+  const uint8_t previous = m_configSuccessMask.load();
+  const bool outputOk = (previous & 1) || m_gnss->setUART1Output(COM_TYPE_UBX, VAL_LAYER_RAM, m_configMaxWaitMs);
+  const bool rateOk = (previous & 2) || m_gnss->setNavigationFrequency(m_updateRateHz, VAL_LAYER_RAM, m_configMaxWaitMs);
+  const bool autoOk = (previous & 4) || m_gnss->setAutoPVT(true, VAL_LAYER_RAM, m_configMaxWaitMs);
+  m_configSuccessMask = (outputOk ? 1 : 0) | (rateOk ? 2 : 0) | (autoOk ? 4 : 0);
   if (!outputOk || !rateOk || !autoOk) {
     GPS_LOGW("sensor '%s': GNSS config partial failure output=%u rate=%u autoPVT=%u\n",
              name(),
              outputOk ? 1u : 0u,
              rateOk ? 1u : 0u,
              autoOk ? 1u : 0u);
+    m_warnedInit = true;
+    if (m_configAttempts == kConfigMaxAttempts)
+      GPS_LOGW("sensor '%s': GNSS configuration retries exhausted; restart acquisition to retry\n", name());
+    return false;
   }
 
   m_initialized = true;
@@ -970,7 +984,7 @@ bool DANF10NGpsSensor::startLoggingSession(char* error,size_t capacity) {
 #if defined(ESP32)
     if(m_mutex && xSemaphoreTake(m_mutex,portMAX_DELAY)==pdTRUE) {
 #endif
-      ready=m_nativeStream.begin();
+      ready=m_nativeStream.begin(128,m_updateRateHz);
       if(ready) {++m_sessionGeneration;m_sessionFrozen=true;m_snapshot=Snapshot{};}
 #if defined(ESP32)
       xSemaphoreGive(m_mutex);
@@ -1001,7 +1015,14 @@ bool DANF10NGpsSensor::describeRuntimeDiagnostics(SensorRuntimeDiagnostics& out)
   out.bdqV2RecordsEnqueued=stats.recordsEnqueued;out.bdqV2RecordsDequeued=stats.recordsDequeued;
   out.bdqV2RecordsDropped=stats.recordsDropped;out.bdqV2QueueHighWater=stats.recordQueueHighWater;
   out.bdqV2QueueCapacity=m_nativeStream.capacity();out.bdqV2FinalQueueDepth=m_nativeStream.pending();
-  out.bdqV2NominalRateHz=m_updateRateHz;return true;
+  out.bdqV2NominalRateHz=m_updateRateHz;
+  out.hasGpsSession=true;out.gpsConfigSuccessMask=m_configSuccessMask.load();
+  out.gpsConfigAttempts=m_configAttempts.load();
+  const auto timing=m_nativeStream.receiverTiming();
+  out.gpsReceiverTowGapEvents=timing.gapEvents;out.gpsReceiverTowDuplicates=timing.duplicates;
+  out.gpsReceiverTowDiscontinuities=timing.discontinuities;
+  out.gpsReceiverTowMaximumForwardDeltaMs=timing.maximumForwardDeltaMs;
+  return true;
 }
 
 bool DANF10NGpsSensor::describeBdqV2Stream(uint16_t id,BdqV2StreamDescriptor& out) {

@@ -18,6 +18,7 @@ def main():
     storage = (root/'src/StorageManager.cpp').read_text(encoding='utf-8')
     logging = (root/'src/LoggingManager.cpp').read_text(encoding='utf-8')
     restart = (root/'src/DeviceRestart.cpp').read_text(encoding='utf-8')
+    power = (root/'src/PowerManager.cpp').read_text(encoding='utf-8')
     fixture = r'''
 #include <cassert>
 #include <cstring>
@@ -29,6 +30,8 @@ def main():
 #include "UsbUploadSession.h"
 #include "UploadModeManager.h"
 #define ESP32 1
+#define ARDUINO_ARCH_ESP32 1
+#define BODAQS_A8_USB_DRIVE 1
 struct SensorConfigEdit {
  inline static bool pending=false;
  static bool applicationPending(){return pending;}
@@ -39,12 +42,23 @@ bool StorageManager_recordingIoPending(){return ioPending;}
 namespace CanMasterManager {bool recordingHandoffActive(){return handoff;}}
 namespace LoggingManager {
 bool isRunning(){return s_lifecycle.state()==RecordingLifecycle::State::Recording;}
+bool isStarting(){return false;}
+enum class StopReason{SleepRequest};
+void stop(StopReason,const char*){s_lifecycle.publish(RecordingLifecycle::State::Completed);}
 // LOCK
 }
 namespace StorageFilesystem {
 StorageOwnership value;
 StorageOwnership& ownership(){return value;}
 }
+struct TestCard {
+ unsigned unmounts=0;
+ void end(){++unmounts;}
+ void service(){auto& owner=StorageFilesystem::ownership();if(owner.beginExternal()){end();owner.externalReady();}}
+};
+namespace StorageFilesystem {TestCard device;TestCard& card(){return device;}}
+bool isSdmmcBackend(){return true;}
+bool StorageManager_prepareForShutdown();
 // REQUEST
 bool StorageManager_cancelExternalAccess(){return StorageFilesystem::ownership().cancelExternal();}
 namespace UI {
@@ -54,7 +68,10 @@ void status(const char*){}
 template<class... T> void toast(T...){}
 template<class... T> void toastModal(T...){}
 }
-namespace DisplayManager {void present(){}}
+unsigned webStops=0,railOffs=0;
+namespace WebServerManager {void stop(){++webStops;}}
+void applyAnalogRailPin_(bool enabled){if(!enabled)++railOffs;}
+namespace DisplayManager {void present(){}void clear(){}void setStatusLine(const char*){}}
 struct SerialPort {void println(const char*){}void flush(){}} Serial;
 unsigned restarts=0,invalidations=0;
 void RTCManager_invalidateInternalTime(){++invalidations;}
@@ -88,7 +105,9 @@ const char* stateKey(){return usb.stateKey();}const char* label(){return usb.lab
 const char* shortLabel(){return usb.shortLabel();}
 }
 // UPLOAD
+// SHUTDOWN
 // RESTART
+// SLEEP
 int main(){
  UploadModeManager::begin([]{return s_lifecycle.state()==RecordingLifecycle::State::Recording;});
  for(auto phase:{RecordingLifecycle::State::Preparing,RecordingLifecycle::State::Recording,
@@ -127,15 +146,36 @@ int main(){
  assert(UploadModeManager::isActive() && UploadModeManager::exitPending());
  nowMs++;UploadModeManager::loop();
  assert(!UploadModeManager::isActive() && StorageFilesystem::ownership().localAvailable());
+ {
+  auto openFile=StorageFilesystem::ownership().acquireLocal();assert(openFile);
+  DeviceRestart::restart();assert(!restarts && !invalidations);
+ }
+ ioPending=true;DeviceRestart::restart();assert(!restarts && !invalidations);ioPending=false;
  DeviceRestart::restart();assert(restarts==1 && invalidations==1);
+ assert(StorageFilesystem::device.unmounts==1 && !s_sdMounted);
+ assert(StorageFilesystem::ownership().state()==StorageOwnership::State::External);
  assert(UploadModeManager::canEnter());
+ // Model the next boot, then exercise real sleep preparation and its side effects.
+ assert(StorageFilesystem::ownership().beginReclaim());
+ StorageFilesystem::ownership().reclaimComplete(true);s_sdMounted=true;
+ {
+  auto openFile=StorageFilesystem::ownership().acquireLocal();assert(openFile);
+  assert(!preSleep_());assert(!webStops && !railOffs);
+ }
+ ioPending=true;assert(!preSleep_());assert(!webStops && !railOffs);ioPending=false;
+ ImuInstallation::captureBusy=true;assert(!preSleep_());ImuInstallation::captureBusy=false;
+ assert(preSleep_());assert(webStops==1 && railOffs==1);
+ assert(StorageFilesystem::device.unmounts==2 && !s_sdMounted);
+ assert(!StorageFilesystem::ownership().localAvailable());
  puts("USB/recording ownership: preparation, retirement, I/O, handoff, open transfer and reclaim passed");
 }
 '''
     fixture = fixture.replace('// LOCK',definition(logging,'bool LoggingManager::configurationLocked(').replace('bool LoggingManager::','bool '))
     fixture = fixture.replace('// REQUEST',definition(storage,'bool StorageManager_requestExternalAccess('))
+    fixture = fixture.replace('// SHUTDOWN',definition(storage,'bool StorageManager_prepareForShutdown('))
     fixture = fixture.replace('// UPLOAD',upload)
     fixture = fixture.replace('// RESTART',definition(restart,'void DeviceRestart::restart('))
+    fixture = fixture.replace('// SLEEP',definition(power,'static bool preSleep_('))
     with tempfile.TemporaryDirectory(prefix='bodaqs-usb-ownership-') as tmp:
         cpp,exe=Path(tmp)/'ownership.cpp',Path(tmp)/'ownership.exe'
         cpp.write_text(fixture,encoding='utf-8')

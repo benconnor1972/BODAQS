@@ -25,4 +25,20 @@ int main() {
   assert(stream.begin(2));stream.observe(p,50000);
   assert(source.popRecord(source.context,bytes,64));assert(BdqV2Format::getU32(bytes)==0);
   stream.stop();assert(stream.finalizeSession()==0);
+  assert(stream.begin(2,10));
+  auto observe=[&](uint32_t tow) {p.gpsTowMs=tow;stream.observe(p,0);};
+  observe(604799900);observe(0); // normal GPS week rollover
+  observe(100);observe(100); // duplicate
+  observe(400); // two missing 100 ms intervals, one gap event
+  observe(300); // backward jump, not a week-long gap
+  observe(400);observe(604800000); // malformed time resets the comparison
+  observe(500);
+  auto timing=stream.receiverTiming();
+  assert(timing.gapEvents==1 && timing.duplicates==1 && timing.discontinuities==2);
+  assert(timing.maximumForwardDeltaMs==300);
+  assert(stream.stats().recordsDropped==7); // receiver counters survive producer queue overflow
+  stream.stop();stream.finalizeSession();assert(stream.begin(2,10));
+  timing=stream.receiverTiming();assert(!timing.gapEvents && !timing.duplicates && !timing.discontinuities);
+  observe(900);assert(!stream.receiverTiming().gapEvents); // no cross-session comparison
+  stream.stop();stream.finalizeSession();
 }

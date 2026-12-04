@@ -170,6 +170,10 @@ private:
   HardwareSerial* m_serial = nullptr;
   SFE_UBLOX_GNSS_SERIAL* m_gnss = nullptr;
   bool m_initialized = false;
+  bool m_receiverDetected = false;
+  // Successful settings survive retries; a new worker grants a fresh retry budget.
+  std::atomic<uint8_t> m_configSuccessMask{0};
+  std::atomic<uint32_t> m_configAttempts{0};
   bool m_warnedNoUart = false;
   bool m_warnedInit = false;
   std::atomic<bool> m_taskRun{false};

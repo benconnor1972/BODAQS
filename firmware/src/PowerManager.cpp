@@ -377,6 +377,10 @@ static bool preSleep_() {
     UI::status("Storage busy");
     return false;
   }
+  if (!StorageManager_prepareForShutdown()) {
+    UI::status("Storage busy");
+    return false;
+  }
   WebServerManager::stop();   // safe even if not started
   applyAnalogRailPin_(false);
 
@@ -395,14 +399,14 @@ void PowerManager::sleepOnEnterEXT0()
     UI::toast("Exit upload first", 1500, 1);
     return;
   }
-  if (!preSleep_()) return;
-
   if (g_enterWakePin == GPIO_NUM_NC) {
     PWR_LOGW("No nav_enter wake pin configured; refusing deep sleep\n");
     DisplayManager::setStatusLine("Wake pin missing");
     delay(1200);
     return;
   }
+
+  if (!preSleep_()) return;
 
   // ext0 wake only supports a single RTC IO pin.
   const gpio_num_t WAKE_PIN = g_enterWakePin;

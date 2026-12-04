@@ -118,6 +118,14 @@ struct SensorRuntimeDiagnostics {
   uint16_t bdqV2FinalQueueDepth = 0;
   uint16_t bdqV2NominalRateHz = 0;
 
+  bool hasGpsSession = false;
+  uint8_t gpsConfigSuccessMask = 0;
+  uint32_t gpsConfigAttempts = 0;
+  uint32_t gpsReceiverTowGapEvents = 0;
+  uint32_t gpsReceiverTowDuplicates = 0;
+  uint32_t gpsReceiverTowDiscontinuities = 0;
+  uint32_t gpsReceiverTowMaximumForwardDeltaMs = 0;
+
   bool hasImuSession = false;
   uint16_t imuNativeRateHz = 0;
   uint16_t imuAccelRateHz = 0;

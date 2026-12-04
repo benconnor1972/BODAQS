@@ -870,8 +870,17 @@ def test_logger_wifi_source_acquires_imports_acknowledges_and_cleans_up(tmp_path
             cleanup_mode=LOGGER_WIFI_CLEANUP_MOVE_TO_UPLOADED,
         )
 
-        report = run_sources_once([source.source_root])
+        progress = []
+        report = run_sources_once([source.source_root], progress_callback=progress.append)
 
+    names = [event["event"] for event in progress]
+    assert names.index("remote_session_transfer_completed") < names.index("remote_session_validation_started")
+    assert names.index("remote_session_validation_started") < names.index("remote_session_downloaded")
+    assert names.index("remote_session_downloaded") < names.index("archive_imported")
+    timings = report["sources"][0]["remote"]["downloaded"][0]["timings"]
+    assert timings["file_size_bytes"] > 0
+    assert timings["transfer_s"] >= 0 and timings["validation_s"] >= 0
+    assert report["sources"][0]["imported"][0]["processing_elapsed_s"] >= 0
     assert report["totals"]["seen"] == 1
     assert report["totals"]["imported"] == 1
     assert report["totals"]["failed"] == 0
@@ -982,8 +991,17 @@ def test_logger_wifi_source_acquires_imports_bdq_session_data(tmp_path, bdq_byte
     with _FakeLoggerServer(sessions=sessions, data_bytes=bdq_bytes) as server:
         source, library = _provision_wifi_source(tmp_path, server.base_url)
 
-        report = run_sources_once([source.source_root])
+        progress = []
+        report = run_sources_once([source.source_root], progress_callback=progress.append)
 
+    names = [event["event"] for event in progress]
+    assert names.index("remote_session_transfer_completed") < names.index("remote_session_validation_started")
+    assert names.index("remote_session_validation_started") < names.index("remote_session_downloaded")
+    assert names.index("remote_session_downloaded") < names.index("archive_imported")
+    timings = report["sources"][0]["remote"]["downloaded"][0]["timings"]
+    assert timings["file_size_bytes"] == len(bdq_bytes)
+    assert timings["transfer_s"] >= 0 and timings["validation_s"] >= 0
+    assert report["sources"][0]["imported"][0]["processing_elapsed_s"] >= 0
     assert report["totals"]["seen"] == 1
     assert report["totals"]["imported"] == 1
     assert report["totals"]["failed"] == 0
@@ -1161,3 +1179,82 @@ def test_logger_wifi_source_processes_local_inbox_when_logger_is_offline(tmp_pat
     assert report["totals"]["imported"] == 1
     assert source_report["remote"]["status"]["state"] == "error"
     assert len(list((source.source_root / "done").glob("*.zip"))) == 1
+
+
+def test_download_timings_separate_transfer_from_validation(tmp_path, monkeypatch):
+    import types
+    import bodaqs_analysis.import_agent_logger_wifi as wifi_module
+
+    clock = {"now": 0.0}
+    monkeypatch.setattr(wifi_module, "time", types.SimpleNamespace(
+        perf_counter=lambda: clock["now"], sleep=lambda seconds: None,
+    ))
+    original_open = LoggerWifiApiClient._open
+    original_validate = LoggerWifiApiClient._validate_zip
+
+    class TimedResponse:
+        def __init__(self, response):
+            self.response = response
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            self.response.close()
+        def __getattr__(self, name):
+            return getattr(self.response, name)
+        def read(self, size):
+            data = self.response.read(size)
+            if data:
+                clock["now"] += 2.0
+            return data
+
+    def timed_open(self, *args, **kwargs):
+        clock["now"] += 1.0
+        return TimedResponse(original_open(self, *args, **kwargs))
+
+    def timed_validate(self, path):
+        clock["now"] += 7.0
+        return original_validate(self, path)
+
+    monkeypatch.setattr(LoggerWifiApiClient, "_open", timed_open)
+    monkeypatch.setattr(LoggerWifiApiClient, "_validate_zip", timed_validate)
+    events = []
+    with _FakeLoggerServer() as server:
+        target = LoggerWifiApiClient(server.base_url).download_archive_to_part(
+            "session", tmp_path / "timed.zip", chunk_size=64,
+            progress_callback=lambda event: events.append(dict(event)),
+        )
+    expected_bytes = target.stat().st_size
+    expected_transfer = 1.0 + 2.0 * ((expected_bytes + 63) // 64)
+    assert [event["phase"] for event in events] == [
+        "transfer_completed", "validation_started", "completed",
+    ]
+    assert events[0]["validation_s"] == 0
+    assert events[-1]["transfer_s"] == expected_transfer
+    assert events[-1]["validation_s"] == 7.0
+    assert events[-1]["elapsed_s"] == expected_transfer + 7.0
+    assert events[-1]["transferred_bytes"] == expected_bytes
+    assert events[-1]["bytes_per_second"] == expected_bytes / expected_transfer
+
+
+def test_download_timing_counts_resume_bytes_and_ignores_observer_failure(tmp_path):
+    payload = imu_multi_stream_bdq_fixture_bytes()
+    events = []
+    with _FakeLoggerServer(data_bytes=payload, truncate_data_once=True) as server:
+        result = LoggerWifiApiClient(server.base_url, download_attempts=2).download_bdq_to_part(
+            "session", tmp_path / "resumed.bdq", chunk_size=64,
+            progress_callback=lambda event: events.append(dict(event)),
+        )
+    assert result.read_bytes() == payload
+    assert events[-1]["attempts"] == 2
+    assert events[-1]["transferred_bytes"] == len(payload)
+    assert events[-1]["file_size_bytes"] == len(payload)
+    assert events[-1]["validation_s"] >= 0
+
+    def broken_observer(event):
+        raise RuntimeError("UI observer unavailable")
+
+    with _FakeLoggerServer() as server:
+        result = LoggerWifiApiClient(server.base_url).download_archive_to_part(
+            "session", tmp_path / "observer.zip", progress_callback=broken_observer,
+        )
+    assert zipfile.is_zipfile(result)

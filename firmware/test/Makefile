@@ -74,6 +74,7 @@ test: $(TEST_BIN)
 	$(PYTHON) ../tools/test_config_psram_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_acquisition_start_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_usb_recording_ownership_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_usb_transfer_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_storage_filesystem_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_rtc_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_i2c_startup_runtime.py --compiler "$(CXX)"

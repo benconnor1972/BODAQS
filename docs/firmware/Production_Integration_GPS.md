@@ -42,6 +42,27 @@ published previews retain the existing configured invalidation behavior. Receive
 silence appears as missing observations and receive-time gaps, without repeating
 last-known coordinates into the stream or invalidating independent healthy sources.
 
+The GPS task runs at priority 2 on core 1 (previously priority 1). Receiver
+configuration requires successful UBX output, requested navigation rate and automatic
+PVT acknowledgements. Only failed settings are retried, at one-second intervals,
+with at most three configuration attempts per task start. Exhaustion leaves GPS in
+an error/unconfigured state without publishing observations; other sources continue.
+Restarting acquisition grants a fresh retry budget. Receiver detection retains its
+existing background retry. These acknowledgements do not constitute a settings readback.
+
+Final stream diagnostics include a `gps` object with `configuration_complete`,
+`output_ubx_ok`, `navigation_rate_ok`, `auto_pvt_ok`, `configuration_attempts`,
+`receiver_tow_gap_events`, `receiver_tow_duplicates`,
+`receiver_tow_discontinuities`, and `receiver_tow_maximum_forward_delta_ms`.
+Configuration attempts refer to the current/most recent task-start retry budget.
+Receiver-time counters reset per recording and compare observations before the
+producer queue: a forward iTOW interval larger than the requested period counts as
+one gap event, regardless of how many observations are absent. Duplicates, backward
+jumps and malformed iTOW are separate; ordinary GPS week rollover is supported.
+These counters do not establish where observations were lost or prove receiver UTC
+validity. Preview reads and observations outside the session do not advance them.
+The 64-byte records and existing queue-drop counters are unchanged.
+
 The ordinary `load_bdq_session` importer retains the integer stream and produces
 `<sensor>_native_engineering` using float64 scaling. It publishes the established
 GPS signal registry for normal source discovery. Default/fresh policies suppress

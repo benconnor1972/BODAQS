@@ -278,7 +278,7 @@ bool sendSdFile(WebServer& srv,
   srv.send(partial ? 206 : 200, contentType, "");
 
   WiFiClient client = srv.client();
-  static uint8_t buf[2048];
+  static uint8_t buf[4096];
   uint32_t remaining = bytesToSend;
   bool readFailed = false;
   while (remaining > 0) {

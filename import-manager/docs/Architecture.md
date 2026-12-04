@@ -376,3 +376,37 @@ initial UI will mostly create filesystem archive sources.
 4. Build the Windows tray shell on top of the supervisor.
 5. Add installer and start-at-login behavior.
 6. Extend the source model for serial, Wi-Fi, and cloud acquisition.
+
+
+## Wi-Fi transfer and processing timings (2026-12-04)
+
+Wi-Fi acquisition progress now distinguishes transfer completion from validation.
+The optional client `progress_callback` keyword is additive; download methods still
+return the final Path only after validation and atomic promotion from `.part`.
+Client observers cannot abort or change retry/validation behavior by raising.
+
+- `transfer_s`: HTTP connection/response reads and local writes, accumulated over
+  attempts. Excludes validation and retry backoff. `transferred_bytes` counts bytes
+  written from response bodies during this call; an existing resumed prefix is
+  excluded, while bytes downloaded again after a restart are counted again.
+  `bytes_per_second` uses those bytes and transfer time, with decimal MB/s in UI.
+- `validation_s`: client integrity/structure validation plus acquisition-layer
+  contract checks and SHA-256 hashing. A transfer-complete event is emitted before
+  client validation begins; the source status can show that validation is running.
+- `elapsed_s` in downloaded-session timings: per-file acquisition wall time,
+  including retry backoff and validation. Session discovery precedes this timer.
+- `processing_elapsed_s`: local processing from claim/candidate preparation through
+  import completion. Existing detailed core import timings remain available.
+  Deferred remote ACK/cleanup and notification may occur outside this interval.
+- Existing pipeline elapsed time is the overall streaming wall time. Different
+  files' transfer and processing may overlap; durations must not be added together
+  to infer the pipeline wall time. Queued download progress is drained before
+  processing a newly ready file to preserve per-file phase order in the log.
+
+The downloaded-session report includes a `timings` object; the activity log reports
+transfer seconds/MB/s, validation/hash seconds, acquisition elapsed seconds and
+processing elapsed seconds. These are additive fields/events and require an updated
+running Import Manager, not just a logger firmware update. Restart a source build
+from `import-manager/bodaqs_import_agent_setup.py` to pick up changes. A packaged
+installation needs rebuilding/updating; no installer or running process is replaced
+by modifying the source tree.

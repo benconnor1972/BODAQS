@@ -10,7 +10,7 @@ import time
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -114,6 +114,7 @@ class LoggerWifiApiClient:
         target_path: str | Path,
         *,
         chunk_size: int = 1024 * 256,
+        progress_callback: Optional[Callable[[Mapping[str, Any]], None]] = None,
     ) -> Path:
         return self._download_session_payload_to_part(
             session_id,
@@ -123,6 +124,7 @@ class LoggerWifiApiClient:
             label="Archive",
             validator=self._validate_zip,
             chunk_size=chunk_size,
+            progress_callback=progress_callback,
         )
 
     def download_bdq_to_part(
@@ -131,6 +133,7 @@ class LoggerWifiApiClient:
         target_path: str | Path,
         *,
         chunk_size: int = 1024 * 256,
+        progress_callback: Optional[Callable[[Mapping[str, Any]], None]] = None,
     ) -> Path:
         return self._download_session_payload_to_part(
             session_id,
@@ -140,6 +143,7 @@ class LoggerWifiApiClient:
             label="BDQ session data",
             validator=self._validate_bdq,
             chunk_size=chunk_size,
+            progress_callback=progress_callback,
         )
 
     def ack_session(
@@ -287,6 +291,7 @@ class LoggerWifiApiClient:
         label: str,
         validator: Any,
         chunk_size: int,
+        progress_callback: Optional[Callable[[Mapping[str, Any]], None]] = None,
     ) -> Path:
         session_id = str(session_id or "").strip()
         if not session_id:
@@ -297,6 +302,39 @@ class LoggerWifiApiClient:
         target = Path(target_path).expanduser().resolve()
         part_path = Path(str(target) + ".part")
         target.parent.mkdir(parents=True, exist_ok=True)
+        started = time.perf_counter()
+        transfer_s = validation_s = 0.0
+        transferred_bytes = 0
+        attempt = 0
+
+        def publish(phase: str) -> None:
+            if progress_callback is None:
+                return
+            current = part_path if part_path.exists() else target
+            metrics = {
+                "phase": phase,
+                "transfer_s": transfer_s,
+                "validation_s": validation_s,
+                "elapsed_s": time.perf_counter() - started,
+                "transferred_bytes": transferred_bytes,
+                "file_size_bytes": current.stat().st_size if current.exists() else 0,
+                "attempts": attempt + 1,
+                "bytes_per_second": transferred_bytes / transfer_s if transfer_s > 0 else None,
+            }
+            try:
+                progress_callback(metrics)
+            except Exception:
+                _LOG.warning("Download progress callback failed", exc_info=True)
+
+        def validate_download() -> None:
+            nonlocal validation_s
+            publish("validation_started")
+            validation_started = time.perf_counter()
+            try:
+                validator(part_path)
+            finally:
+                validation_s += time.perf_counter() - validation_started
+
         for attempt in range(self.download_attempts):
             offset = part_path.stat().st_size if part_path.exists() else 0
             headers = {"Accept": accept}
@@ -307,6 +345,7 @@ class LoggerWifiApiClient:
                 headers=headers,
                 method="GET",
             )
+            transfer_started = time.perf_counter()
             try:
                 with self._open(request, timeout_s=float(self.download_timeout_s)) as response:
                     status = response.getcode()
@@ -338,6 +377,7 @@ class LoggerWifiApiClient:
                             if not chunk:
                                 break
                             out.write(chunk)
+                            transferred_bytes += len(chunk)
 
                     actual_size = part_path.stat().st_size
                     if expected_total is not None and actual_size != expected_total:
@@ -346,8 +386,11 @@ class LoggerWifiApiClient:
                             error="download_incomplete",
                         )
 
+                transfer_s += time.perf_counter() - transfer_started
+                transfer_started = None
+                publish("transfer_completed")
                 try:
-                    validator(part_path)
+                    validate_download()
                 except LoggerWifiApiError:
                     if mode != "ab" or attempt + 1 >= self.download_attempts:
                         raise
@@ -357,14 +400,18 @@ class LoggerWifiApiClient:
                     part_path.unlink()
                     continue
                 os.replace(part_path, target)
+                publish("completed")
                 return target
             except Exception as exc:
+                if transfer_started is not None:
+                    transfer_s += time.perf_counter() - transfer_started
                 error = exc if isinstance(exc, LoggerWifiApiError) else LoggerWifiApiError(
                     f"{label} download failed: {exc}", error="download_failed"
                 )
                 if error.status_code == 416 and offset:
+                    publish("transfer_completed")
                     try:
-                        validator(part_path)
+                        validate_download()
                     except LoggerWifiApiError:
                         if attempt + 1 < self.download_attempts:
                             _LOG.warning("%s partial file is not valid at remote EOF; restarting", label)
@@ -372,6 +419,7 @@ class LoggerWifiApiClient:
                             continue
                     else:
                         os.replace(part_path, target)
+                        publish("completed")
                         return target
                 if error.error not in {"download_incomplete", "download_failed", "connection_failed"} or (
                     attempt + 1 >= self.download_attempts

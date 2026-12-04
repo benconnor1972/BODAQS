@@ -49,6 +49,9 @@ namespace SensorManager {
  bool describeRuntimeDiagnosticsAt(uint8_t index,SensorRuntimeDiagnostics& out) {
   if(index) return false;
   out={};std::strcpy(out.sensorName,"local");out.hasBdqV2Stream=true;
+  out.hasGpsSession=true;out.gpsConfigSuccessMask=5;out.gpsConfigAttempts=3;
+  out.gpsReceiverTowGapEvents=4;out.gpsReceiverTowDuplicates=2;out.gpsReceiverTowDiscontinuities=1;
+  out.gpsReceiverTowMaximumForwardDeltaMs=300;
   out.bdqV2RecordsDropped=2;out.bdqV2RecordsRejected=1;return true;
  }
 }
@@ -83,6 +86,14 @@ int main() {
  assert(summary["remote_tail_status"]=="incomplete");
  assert(summary["streams"][0]["producer_drop_count"]==3);
  assert(summary["streams"][1]["producer_drop_count"]==2);
+ assert(summary["streams"][1]["gps"]["configuration_complete"]==false);
+ assert(summary["streams"][1]["gps"]["navigation_rate_ok"]==false);
+ assert(summary["streams"][1]["gps"]["output_ubx_ok"]==true);
+ assert(summary["streams"][1]["gps"]["configuration_attempts"]==3);
+ assert(summary["streams"][1]["gps"]["receiver_tow_gap_events"]==4);
+ assert(summary["streams"][1]["gps"]["receiver_tow_duplicates"]==2);
+ assert(summary["streams"][1]["gps"]["receiver_tow_discontinuities"]==1);
+ assert(summary["streams"][1]["gps"]["receiver_tow_maximum_forward_delta_ms"]==300);
  assert(summary["adc_source_failures"].size()==1);
  assert(summary["adc_source_failures"][0]["adc_index"]==0);
  assert(summary["adc_source_failures"][0]["first_timeout_tick_us"]==12345);

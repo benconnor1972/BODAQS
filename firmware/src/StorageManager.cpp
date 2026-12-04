@@ -2461,6 +2461,18 @@ static String buildBdqV2FinalSummary_(const BdqLogEndInfo& endInfo) {
         stream["producer_queue_capacity"] = diagnostics.imuQueueCapacity;
         stream["producer_queue_high_water"] = diagnostics.imuQueueHighWater;
       }
+      if (diagnostics.hasGpsSession) {
+        JsonObject gps = stream["gps"].to<JsonObject>();
+        gps["configuration_complete"] = diagnostics.gpsConfigSuccessMask == 7;
+        gps["output_ubx_ok"] = bool(diagnostics.gpsConfigSuccessMask & 1);
+        gps["navigation_rate_ok"] = bool(diagnostics.gpsConfigSuccessMask & 2);
+        gps["auto_pvt_ok"] = bool(diagnostics.gpsConfigSuccessMask & 4);
+        gps["configuration_attempts"] = diagnostics.gpsConfigAttempts;
+        gps["receiver_tow_gap_events"] = diagnostics.gpsReceiverTowGapEvents;
+        gps["receiver_tow_duplicates"] = diagnostics.gpsReceiverTowDuplicates;
+        gps["receiver_tow_discontinuities"] = diagnostics.gpsReceiverTowDiscontinuities;
+        gps["receiver_tow_maximum_forward_delta_ms"] = diagnostics.gpsReceiverTowMaximumForwardDeltaMs;
+      }
       if (!diagnostics.hasImuSession) {
         if (endInfo.i2cSchedulerTiming &&
             endInfo.i2cSchedulerTiming->sessionDurationUs != 0) {
@@ -3137,6 +3149,18 @@ static size_t buildOperationalSummary_(const BdqLogEndInfo& endInfo) {
         document["fifo_overflow_events"] = diagnostics.imuFifoOverflowEvents;
         document["hardware_skipped_frames"] = diagnostics.imuHardwareSkippedFrames;
       }
+      if (diagnostics.hasGpsSession) {
+        JsonObject gps = document["gps"].to<JsonObject>();
+        gps["configuration_complete"] = diagnostics.gpsConfigSuccessMask == 7;
+        gps["output_ubx_ok"] = bool(diagnostics.gpsConfigSuccessMask & 1);
+        gps["navigation_rate_ok"] = bool(diagnostics.gpsConfigSuccessMask & 2);
+        gps["auto_pvt_ok"] = bool(diagnostics.gpsConfigSuccessMask & 4);
+        gps["configuration_attempts"] = diagnostics.gpsConfigAttempts;
+        gps["receiver_tow_gap_events"] = diagnostics.gpsReceiverTowGapEvents;
+        gps["receiver_tow_duplicates"] = diagnostics.gpsReceiverTowDuplicates;
+        gps["receiver_tow_discontinuities"] = diagnostics.gpsReceiverTowDiscontinuities;
+        gps["receiver_tow_maximum_forward_delta_ms"] = diagnostics.gpsReceiverTowMaximumForwardDeltaMs;
+      }
       break;
     }
     if (i) {
@@ -3371,6 +3395,27 @@ bool StorageManager_requestExternalAccess() {
   if (LoggingManager::configurationLocked() || StorageManager_recordingIoPending() ||
       loggingActive || !UploadModeManager::isActive() || !s_sdMounted) return false;
   return StorageFilesystem::ownership().requestExternal();
+}
+
+bool StorageManager_prepareForShutdown() {
+  if (LoggingManager::configurationLocked() || StorageManager_recordingIoPending() ||
+      loggingActive || UploadModeManager::isActive()) return false;
+  auto& owner = StorageFilesystem::ownership();
+  if (!owner.requestExternal()) return false;
+#if defined(ARDUINO_ARCH_ESP32) && BODAQS_A8_USB_DRIVE
+  StorageFilesystem::card().service();
+#else
+  if (owner.beginExternal()) {
+    if (isSdmmcBackend()) StorageFilesystem::card().end();
+    owner.externalReady();
+  }
+#endif
+  if (owner.state() != StorageOwnership::State::External) {
+    owner.cancelExternal(); // Busy files: leave the running logger usable.
+    return false;
+  }
+  s_sdMounted = false;
+  return true;
 }
 
 bool StorageManager_cancelExternalAccess() {
