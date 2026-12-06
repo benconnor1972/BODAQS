@@ -1,0 +1,10 @@
+{
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "jsdom": "30.0.1"
+  },
+  "scripts": {
+    "test": "node --test ../test/web-ui/*.test.mjs"
+  }
+}

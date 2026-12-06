@@ -324,12 +324,6 @@ int main() {
   add(T::LSM6DSO32XImu,"imu0",0,0,false);
   set(0,"provider","can:0"); set(0,"endpoint","imu");
   set(0,"profile","imu6_3333_32g_2000dps_v1");
-  const String remoteNotice=configurationNotice_();
-  if(remoteNotice.indexOf("Restart required")>=0)
-    fprintf(stderr,"config-only remote IMU incorrectly reports Restart required\n");
-  check(remoteNotice.indexOf("Restart required")<0);
-  check(remoteNotice.indexOf("acquisition_unavailable")<0);
-  check(remoteNotice.indexOf("Remote acquisition is not implemented yet")<0);
   check(issue()==I::None);
   check(!SensorManager::configurationDiagnostics(g_cfg).excludesSensor(0));
   reset(); check(issue() == I::None);
@@ -449,17 +443,10 @@ int main() {
   }
   set(0,"profile","orientation_400"); bmi.loadParams_(bmi.params_,spec.name,spec.params);
   check(!bmi.loggingRestartRequired(spec,error,sizeof(error))); // successful live apply clears mismatch
-  check(configurationNotice_().indexOf("alert-warn") < 0);
-  live[0].stale = true;
-  check(configurationNotice_().indexOf("Restart required") >= 0);
-  add(T::BMI270ImuI2C,"<script>",1,104);
-  const String conflictHtml = configurationNotice_(true);
-  check(conflictHtml.indexOf("Config conflict") >= 0);
-  check(conflictHtml.indexOf("hx-swap-oob='outerHTML'") >= 0);
-  check(conflictHtml.indexOf("&lt;script&gt;") >= 0 && conflictHtml.indexOf("<script>") < 0);
-  live[0].stale = false; live[1].mute = true;
-  const String clearedHtml = configurationNotice_(true);
-  check(clearedHtml.indexOf("logging-config-notice") >= 0 &&
-        clearedHtml.indexOf("Config conflict") >= 0); // muting does not release an endpoint
+  check(issue()==I::None);
+  live[0].stale=true;check(issue()==I::RestartRequired);
+  add(T::BMI270ImuI2C,"<script>",1,104);check(issue()==I::Conflict);
+  live[0].stale=false;live[1].mute=true;
+  check(issue()==I::Conflict); // Muting does not release an endpoint.
   printf("Logging start runtime: %d checks passed\n", checks);
 }

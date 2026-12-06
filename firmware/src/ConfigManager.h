@@ -170,6 +170,7 @@ class ConfigManager {
     static bool save(const LoggerConfig& cfg);
     static void print(const LoggerConfig& cfg);
     static const LoggerConfig& get();
+    static String revision(); // fingerprint of the complete current desired configuration
     static String loggerId();
     static String loggerId(const LoggerConfig& cfg);
 

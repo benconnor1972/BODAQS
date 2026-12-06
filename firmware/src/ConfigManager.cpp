@@ -2218,3 +2218,76 @@ int8_t LoggerConfig::findSensorByName(const char* name) const {
   }
   return -1;
 }
+
+// No whole-config String or shared-store pointer identity is used in revisions.
+String ConfigManager::revision() {
+  const LoggerConfig& cfg = get();
+  uint64_t hash = 14695981039346656037ULL;
+  auto bytes = [&](const void* data, size_t length) {
+    const auto* value = static_cast<const unsigned char*>(data);
+    for (size_t i=0;i<length;++i) hash=(hash^value[i])*1099511628211ULL;
+  };
+  auto text = [&](const char* value) { const char* s = value ? value : ""; bytes(s, strlen(s) + 1); };
+#define REV_VALUE(name) bytes(&cfg.name, sizeof(cfg.name))
+  REV_VALUE(sampleRateHz);
+  REV_VALUE(timestampHuman);
+  REV_VALUE(logFormat);
+  REV_VALUE(recordingBestEffort);
+  REV_VALUE(omitMetadata);
+  REV_VALUE(startupLogToSd);
+  REV_VALUE(canMasterMode);
+  REV_VALUE(debounceMs);
+  REV_VALUE(logLevelOverride);
+  REV_VALUE(autoSleepIdleMs);
+  REV_VALUE(wifiIdleTimeoutMs);
+  REV_VALUE(buttonBindingCount);
+  REV_VALUE(wifiMode);
+  REV_VALUE(wifiEnabledDefault);
+  REV_VALUE(wifiAutoTimeOnRtcInvalid);
+  REV_VALUE(wifiNetworkCount);
+  REV_VALUE(uiTarget);
+  REV_VALUE(uiSerialLevel);
+  REV_VALUE(uiOledLevel);
+  REV_VALUE(oledBrightness);
+  REV_VALUE(oledIdleDimMs);
+  REV_VALUE(oledLoggingPolicy);
+  text(cfg.loggerName);
+  text(cfg.tz);
+  text(cfg.ntpServers);
+  text(cfg.timeCheckUrl);
+  text(cfg.wifiSSID);
+  text(cfg.wifiPassword);
+  text(cfg.wifiApSsid);
+  text(cfg.wifiApPassword);
+#undef REV_VALUE
+  for (uint8_t i = 0; i < cfg.buttonBindingCount; ++i) {
+    text(cfg.buttonBindings[i].buttonId); text(cfg.buttonBindings[i].event); text(cfg.buttonBindings[i].action);
+  }
+  for (const auto& network : cfg.wifi) {
+    text(network.ssid); text(network.password);
+    bytes(&network.minRssi, sizeof(network.minRssi)); bytes(network.bssid, sizeof(network.bssid));
+    bytes(&network.bssidSet, sizeof(network.bssidSet)); bytes(&network.hidden, sizeof(network.hidden));
+    bytes(&network.staticIp, sizeof(network.staticIp)); bytes(network.ip, sizeof(network.ip));
+    bytes(network.gateway, sizeof(network.gateway)); bytes(network.subnet, sizeof(network.subnet));
+    bytes(network.dns1, sizeof(network.dns1));
+  }
+  const uint8_t count = sensorCount(); bytes(&count, sizeof(count));
+  for (uint8_t i = 0; i < count; ++i) {
+    SensorSpec sensor;
+    if (!getSensorSpec(i, sensor)) continue;
+    text(sensor.name); bytes(&sensor.type, sizeof(sensor.type));
+    bytes(&sensor.mutedDefault, sizeof(sensor.mutedDefault));
+    Calibration calibration;
+    loadCalibrationByIndex(i, calibration);
+    bytes(&calibration.enabled,sizeof(calibration.enabled)); bytes(&calibration.mode,sizeof(calibration.mode));
+    bytes(&calibration.r0_raw,sizeof(calibration.r0_raw)); bytes(&calibration.r1_raw,sizeof(calibration.r1_raw));
+    bytes(&calibration.capture_avg_ms,sizeof(calibration.capture_avg_ms)); bytes(&calibration.capture_n,sizeof(calibration.capture_n));
+    bytes(&calibration.ts_epoch_ms,sizeof(calibration.ts_epoch_ms));
+    const CalModeMask allowed=calAllowedMaskByIndex(i);bytes(&allowed,sizeof(allowed));
+    for (uint16_t key = 0; key < sensor.params.size(); ++key) {
+      text(sensor.params.keyAt(key)); text(sensor.params.valueAt(key));
+    }
+  }
+  char hex[17]; snprintf(hex,sizeof(hex),"%016llx",(unsigned long long)hash);
+  return String(hex);
+}

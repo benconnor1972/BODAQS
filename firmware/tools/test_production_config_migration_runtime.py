@@ -50,8 +50,6 @@ bool readJsonBody_(WebServer& srv,JsonDocument& doc) {return !deserializeJson(do
     fixture += '#include "ProductionConfigMigrationApply.h"\n'
     fixture += '\n'.join(line for line in (root/'src/ProductionConfigMigrationApply.cpp').read_text(encoding='utf-8').splitlines()
                          if not line.startswith('#include'))
-    fixture += definition(web,'static String productionMigrationHtml_(')
-    fixture += definition(web,'static void handleProductionMigrationWeb_(')
     fixture += definition(api,'static void handleProductionMigrationApi_(')
     fixture += """
 namespace UI { String toast;void toastModal(const String& value,int,int){toast=value;} }
@@ -75,16 +73,16 @@ int main() {
   assert(ConfigManager::load(cfg));
   assert(ConfigManager::migrationPending());
   assert(files.size()==1 && files["loggercfg"]==old);
-  const String html=productionMigrationHtml_();
-  assert(html.indexOf("csv -&gt; bodaqs_multi_stream_binary")>=0);
-  assert(html.indexOf(ConfigManager::migrationRevision())>=0);
+  const String changes=ConfigManager::migrationChanges();
+  assert(changes.indexOf("csv -> bodaqs_multi_stream_binary")>=0);
+  assert(ConfigManager::migrationRevision().length()>0);
   assert(files.size()==1);
   WebServer request;
   mockSetArg("plain","{}"); handleProductionMigrationApi_(request);
   assert(mockLastStatus==400 && files.size()==1);
   starting=true;
-  mockSetArg("acknowledge","yes");mockSetArg("revision",ConfigManager::migrationRevision());
-  handleProductionMigrationWeb_(request);
+  mockSetArg("plain",String(R"({"acknowledge":true,"revision":")")+ConfigManager::migrationRevision()+R"("})");
+  handleProductionMigrationApi_(request);
   assert(mockLastStatus==409 && files.size()==1);
   starting=false;
   s_migrationReview=ConfigManager::migrationChanges();s_migrationRevision=ConfigManager::migrationRevision();
@@ -101,8 +99,8 @@ int main() {
   assert(!ConfigManager::acceptMigration(revision.c_str(),error,sizeof(error)));
   assert(files["loggercfg"]==old && ConfigManager::migrationPending());
   failConfig=false;
-  handleProductionMigrationWeb_(request);
-  assert(mockLastStatus==303);
+  handleProductionMigrationApi_(request);
+  assert(mockLastStatus==200);
   assert(!ConfigManager::migrationPending());
   assert(!ConfigManager::setLogFormat(LogFormat::BodaqsStandard));
   assert(!ConfigManager::get().recordingBestEffort);
@@ -167,8 +165,8 @@ int main() {
   files["loggercfg"]=old;ConfigManager::begin("loggercfg");assert(ConfigManager::load(cfg));
   SensorManager::rebuildOk=false;
   const auto refreshesBeforeFailure=LoggingManager::statusRefreshes;
-  mockReset();mockSetArg("acknowledge","yes");mockSetArg("revision",ConfigManager::migrationRevision());
-  handleProductionMigrationWeb_(request);
+  mockReset();mockSetArg("plain",String(R"({"acknowledge":true,"revision":")")+ConfigManager::migrationRevision()+R"("})");
+  handleProductionMigrationApi_(request);
   assert(mockLastStatus==500 && !ConfigManager::migrationPending());
   assert(LoggingManager::statusRefreshes==refreshesBeforeFailure+1);
 
@@ -199,7 +197,7 @@ int main() {
     with tempfile.TemporaryDirectory(prefix='bodaqs-migration-') as temp:
         cpp, exe = Path(temp)/'test.cpp', Path(temp)/'test.exe'
         cpp.write_text(fixture, encoding='utf-8')
-        includes = root/'.pio/libdeps/bodaqs_a8_production/ArduinoJson/src'
+        includes = root/'.pio/libdeps/bodaqs_a8v1_0_7_0_alpha/ArduinoJson/src'
         subprocess.run([args.compiler,'-std=gnu++2a','-DBODAQS_PRODUCTION_RECORDING=1',
                         '-Wno-unused','-I',str(includes),'-I',str(root/'test/stubs'),
                         '-I',str(root/'src'),str(cpp),str(root/'src/SensorParams.cpp'),

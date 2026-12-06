@@ -6,6 +6,7 @@
 void convertFromJson(JsonVariantConst value, String& out) { out = value.as<const char*>(); }
 bool canConvertFromJson(JsonVariantConst value, const String&) { return value.is<const char*>(); }
 #include "ConfigManager.h"
+#include "WebRevision.h"
 #include "ProductionConfigMigration.h"
 #include "SensorRegistry.h"
 #include "SensorAssignment.h"
@@ -96,86 +97,52 @@ void sendError_(WebServer& srv, int status, const char* error, const char* messa
   JsonDocument doc; doc["error"] = error; doc["message"] = message; sendJson_(srv, status, doc);
 }
 void addEnvelope_(JsonDocument& doc, const char* schema) { doc["schema"] = schema; }
-bool readJsonBody_(WebServer& srv, JsonDocument& doc) { return !deserializeJson(doc, srv.arg("plain").c_str()); }
+
+namespace WebRequestBody {
+String body(WebServer& server) {return server.arg("plain");}
+bool buffered=false;
+bool isCurrent(WebServer&) {return buffered;}
+String sensorId(WebServer& server) {return server.arg("id");}
+}
+class IPAddress {
+  uint8_t bytes_[4]{};
+public:
+  bool fromString(const String& text) {unsigned a,b,c,d;char tail;if(sscanf(text.c_str(),"%u.%u.%u.%u%c",&a,&b,&c,&d,&tail)!=4 || a>255 || b>255 || c>255 || d>255)return false;bytes_[0]=a;bytes_[1]=b;bytes_[2]=c;bytes_[3]=d;return true;}
+  uint8_t operator[](unsigned i) const{return bytes_[i];}
+};
+unsigned globalRate=0,globalDebounce=0;
+void RTCManager_setHumanReadable(bool) {}
+void RTCManager_setTimezone(const char*) {}
+void ButtonManager_setDebounceAll(uint16_t value) {globalDebounce=value;}
+void Log_setLevel(LogLevel) {}
+void Log_resetLevel() {}
+namespace DisplayManager {void setLoggingPolicy(OledLoggingPolicy) {}}
+namespace CanMasterManager {void applyConfig(const LoggerConfig&) {}}
+// PRODUCTION_READ_BODY
+// PRODUCTION_REVISION
 // PRODUCTION_API
-#define WEB_LOGW(...) do {} while(0)
-enum class OutputMode { RAW, LINEAR };
-namespace HtmlUtil {
-bool htmx = false;
-bool isHtmxRequest(WebServer&) { return htmx; }
-String htmlEscape(const String& text) { return text; }
-}
-using namespace HtmlUtil;
-namespace HttpFileSender {
-void sendText(WebServer& srv, int status, const char* type, const String& text, const char*) { srv.send(status, type, text); }
-}
-namespace WebServerManager { bool canStart() { return !recording; } }
-void noteHttpActivity_() {}
-String configurationNotice_(bool) { return ""; }
-// PRODUCTION_WEB
-namespace web {
-void post(WebServer& srv) {
- postRequest(srv);
- assert(mockLastStatus!=0); // Application is serviced only after HTTP has replied.
- for(unsigned step=0;SensorConfigEdit::applicationPending() && step<MAX_SENSORS+12;++step)
-  SensorConfigEdit::serviceApplication();
- assert(!SensorConfigEdit::applicationPending());
-}
-}
 
 int main() {
   ConfigManager::begin("loggercfg");
   {
     WebServer srv;
-    assert(ConfigManager::save(ConfigManager::get()));
-    const String before = disk;
-    for (const char* address : {"", "-1", "4", "not-a-node"}) {
-      mockReset();
-      mockSetArg("add_sensor", "1");
-      mockSetArg("add_sensor_type", "lsm6dso32x_imu");
-      mockSetArg("add_sensor_can_node", address);
-      web::post(srv);
-      assert(mockLastStatus == 400 && disk == before && ConfigManager::sensorCount() == 0);
-      assert(mockLastBody.indexOf("Choose a CAN node") >= 0);
+    assert(ConfigManager::save(ConfigManager::get()));const String before=disk;
+    for(const char* provider:{"local","can:-1","can:4","not-a-node"}) {
+      mockReset();mockSetArg("plain",String("{\"type\":\"lsm6dso32x_imu\",\"provider\":\"")+provider+"\",\"endpoint\":\"imu\"}");
+      handleSensorPost_(srv);assert(mockLastStatus==400 && disk==before && ConfigManager::sensorCount()==0);
     }
-    for (uint8_t address = 0; address < 4; ++address) {
-      mockReset();
-      mockSetArg("add_sensor", "1");
-      mockSetArg("add_sensor_type", "lsm6dso32x_imu");
-      mockSetArg("add_sensor_name", "bench_imu");
-      mockSetArg("add_sensor_can_node", String((int)address));
-      saveOk = false; web::post(srv); saveOk = true;
-      assert(mockLastStatus == 500 && disk == before && ConfigManager::sensorCount() == 0);
-      starting = true; web::post(srv); starting = false;
-      assert(mockLastStatus == 423 && disk == before && ConfigManager::sensorCount() == 0);
-      recording = true; web::post(srv); recording = false;
-      assert(mockLastStatus == 423 && disk == before && ConfigManager::sensorCount() == 0);
-      HtmlUtil::htmx = address != 0;
-      web::post(srv);
-      const int expectedStatus = HtmlUtil::htmx ? 200 : 303;
-      if (mockLastStatus != expectedStatus) {
-        std::fprintf(stderr, "Web IMU creation returned %d: %s\n", mockLastStatus, mockLastBody.c_str());
-      }
-      assert(mockLastStatus == expectedStatus);
-      assert(mockHeaders[HtmlUtil::htmx ? "HX-Redirect" : "Location"] == "/config/sensor?id=0&ok=1");
-      HtmlUtil::htmx = false;
-      assert(ConfigManager::reload());
-      SensorSpec created; assert(ConfigManager::getSensorSpec(0, created));
-      assert(created.type == SensorType::LSM6DSO32XImu && String(created.name) == "bench_imu");
-      String value;
-      assert(created.params.get("provider", value) && value == String("can:") + String((int)address));
-      assert(created.params.get("endpoint", value) && value == "imu");
-      assert(created.params.get("profile", value) && value == "imu6_3333_32g_2000dps_v1");
-      assert(ConfigManager::deleteSensorByIndex(0));
-      assert(ConfigManager::save(ConfigManager::get()));
-      assert(disk == before);
+    for(unsigned address=0;address<4;++address) {
+      mockReset();mockSetArg("plain",String("{\"type\":\"lsm6dso32x_imu\",\"name\":\"bench_imu\",\"provider\":\"can:")+String(address)+"\",\"endpoint\":\"imu\"}");
+      saveOk=false;handleSensorPost_(srv);saveOk=true;assert(mockLastStatus==500 && disk==before);
+      starting=true;handleSensorPost_(srv);starting=false;assert(mockLastStatus==423 && disk==before);
+      handleSensorPost_(srv);assert(mockLastStatus==201);
+      assert(ConfigManager::reload());SensorSpec created;assert(ConfigManager::getSensorSpec(0,created));String value;
+      assert(created.type==SensorType::LSM6DSO32XImu && String(created.name)=="bench_imu");
+      assert(created.params.get("provider",value) && value==String("can:")+String(address));
+      assert(created.params.get("profile",value) && value=="imu6_3333_32g_2000dps_v1");
+      assert(ConfigManager::deleteSensorByIndex(0));assert(ConfigManager::save(ConfigManager::get()));assert(disk==before);
     }
-    mockReset(); mockSetArg("add_sensor", "1"); mockSetArg("add_sensor_type", "analog_pot");
-    mockSetArg("add_sensor_can_node", "");
-    web::post(srv); assert(mockLastStatus == 303);
-    assert(ConfigManager::get().sensors[0].type == SensorType::AnalogPot);
-    assert(ConfigManager::deleteSensorByIndex(0)); assert(ConfigManager::save(ConfigManager::get()));
-    mockReset(); rebuilds = 0; live.mute = true;
+    mockReset();rebuilds=0;live.mute=true;
   }
   {
     WebServer srv;
@@ -266,27 +233,6 @@ int main() {
     assert(legacy.params.get("profile", value) && value == "imu6_3333_32g_2000dps_v1");
     assert(ConfigManager::reload());
     assert(ConfigManager::getSensorSpec(0, legacy) && legacy.type == SensorType::LSM6DSO32XImu);
-    assert(ConfigManager::loadCalibrationByIndex(0, retained) && retained.capture_n == 41);
-    // The web action selects the same canonical desired profile through commit.
-    disk = before; assert(ConfigManager::reload()); mockReset();
-    mockSetArg("s0.type", "lsm6dso32x_imu");
-    web::post(srv); assert(mockLastStatus == 400 && disk == before);
-    mockReset();
-    mockSetArg("migrate_legacy_idx", "0");
-    mockSetArg("s0.migration_type", "lsm6dso32x_imu");
-    web::post(srv); assert(mockLastStatus == 400 && disk == before);
-    mockSetArg("s0.migration_profile", "orientation_200");
-    web::post(srv); assert(mockLastStatus == 400 && disk == before);
-    mockSetArg("s0.migration_profile", "imu6_3333_32g_2000dps_v1");
-    saveOk = false; web::post(srv); saveOk = true;
-    assert(mockLastStatus == 500 && disk == before);
-    recording = true; web::post(srv); recording = false;
-    assert(mockLastStatus == 423 && disk == before);
-    web::post(srv); assert(mockLastStatus == 303);
-    assert(ConfigManager::getSensorSpec(0, legacy) && legacy.type == SensorType::LSM6DSO32XImu);
-    assert(String(legacy.name) == "legacy");
-    assert(legacy.params.get("calibration_ref", value) && value == "cal-legacy");
-    assert(legacy.params.get("orient_qw", value) && value == "1");
     assert(ConfigManager::loadCalibrationByIndex(0, retained) && retained.capture_n == 41);
     // Local BMI configuration remains local and cannot use remote migration.
     disk = before; assert(ConfigManager::reload()); mockReset();
@@ -411,30 +357,10 @@ int main() {
   handleSensorPost_(srv); assert(mockLastStatus==423 && ConfigManager::sensorCount()==1);
   handleSensorDelete_(srv); assert(mockLastStatus==423 && ConfigManager::sensorCount()==1);
   { SensorConfigEdit locked; assert(!locked.ready()); }
-  web::post(srv); assert(mockLastStatus==423 && disk==previous);
-  HtmlUtil::htmx=true; web::post(srv);
-  assert(mockLastStatus==200 && mockLastBody.indexOf("Nothing was changed")>=0 && disk==previous);
-  HtmlUtil::htmx=false; starting=false;
+  starting=false;
   ConfigManager::getSensorSpec(0,current);
   assert(current.params.getInt("pin",pin) && pin==3 && String(current.name)=="front");
   assert(rebuilds==previousRebuilds);
-  mockReset();
-  mockSetArg("s0.pin", "5");
-  web::post(srv);
-  assert(mockLastStatus == 303 && disk.indexOf("sensor0.pin=5") >= 0);
-  const String webSaved = disk;
-  const int webRebuilds = rebuilds;
-  mockSetArg("s0.pin", "not a number");
-  web::post(srv);
-  assert(mockLastStatus == 400 && disk == webSaved && rebuilds == webRebuilds);
-  saveOk = false;
-  mockSetArg("s0.pin", "6");
-  web::post(srv);
-  assert(mockLastStatus == 500 && disk == webSaved && rebuilds == webRebuilds);
-  saveOk = true; recording = true;
-  web::post(srv);
-  assert(mockLastStatus == 423 && disk == webSaved && rebuilds == webRebuilds);
-  recording = false;
   mockReset();
   mockSetArg("plain", R"({"name":"rear","params":{"provider":"can:1","endpoint":"ain:1"}})");
   handleSensorPost_(srv);
@@ -466,17 +392,18 @@ int main() {
   assert(disk.indexOf("sensor0.name=front_edited") >= 0);
   SensorManager::rebuildOk = true;
   // A successful browser save must return before hardware is rebuilt.
-  mockReset();mockSetArg("s0.pin","8");
+  WebRequestBody::buffered=true;mockReset();mockSetArg("id","0");mockSetArg("plain",R"({"params":{"pin":8}})");
   const int beforeWebReply=rebuilds;
   const int beforeInitialization=sensorInitializations;
-  web::postRequest(srv);
-  assert(mockLastStatus==303 && SensorConfigEdit::applicationPending());
+  handleSensorPut_(srv);
+  if(mockLastStatus!=200 || !SensorConfigEdit::applicationPending())fprintf(stderr,"Queued browser response %d id=%s body=%s: %s\n",mockLastStatus,srv.arg("id").c_str(),srv.arg("plain").c_str(),mockLastBody.c_str());
+  assert(mockLastStatus==200 && SensorConfigEdit::applicationPending());
   assert(rebuilds==beforeWebReply && sensorInitializations==beforeInitialization);
   assert(LoggingManager::configurationLocked() && !ConfigManager::configurationMutable());
   assert(ConfigManager::configurationBlocker().indexOf("Applying")>=0);
   const String pendingSaved=disk;
   // A second mutation cannot replace the job or mutate its backing ParamStores.
-  mockReset();mockSetArg("s0.pin","9");web::postRequest(srv);
+  mockReset();mockSetArg("id","0");mockSetArg("plain",R"({"params":{"pin":9}})");handleSensorPut_(srv);
   assert(mockLastStatus==423 && disk==pendingSaved && rebuilds==beforeWebReply);
   assert(!ConfigManager::save(ConfigManager::get()));
   for(unsigned step=0;SensorConfigEdit::applicationPending() && step<MAX_SENSORS+12;++step) {
@@ -489,15 +416,17 @@ int main() {
   assert(ConfigManager::configurationBlocker().length()==0);
   // Saved-but-failed application must block START honestly and permit a repair.
   SensorManager::rebuildOk=false;
-  mockReset();mockSetArg("s0.pin","9");web::postRequest(srv);
-  assert(mockLastStatus==303 && SensorConfigEdit::applicationPending());
+  mockReset();mockSetArg("id","0");mockSetArg("plain",R"({"params":{"pin":9}})");handleSensorPut_(srv);
+  if(mockLastStatus!=200 || !SensorConfigEdit::applicationPending())fprintf(stderr,"Queued browser response %d id=%s body=%s: %s\n",mockLastStatus,srv.arg("id").c_str(),srv.arg("plain").c_str(),mockLastBody.c_str());
+  assert(mockLastStatus==200 && SensorConfigEdit::applicationPending());
   SensorConfigEdit::serviceApplication();
   assert(!SensorConfigEdit::applicationPending() && SensorConfigEdit::applicationError()[0]);
   assert(ConfigManager::configurationBlocker().indexOf("not applied")>=0);
   assert(ConfigManager::configurationMutable());
   SensorManager::rebuildOk=true;
-  mockReset();mockSetArg("s0.pin","10");web::post(srv);
-  assert(mockLastStatus==303 && !SensorConfigEdit::applicationError()[0]);
+  mockReset();mockSetArg("id","0");mockSetArg("plain",R"({"params":{"pin":10}})");handleSensorPut_(srv);while(SensorConfigEdit::applicationPending())SensorConfigEdit::serviceApplication();
+  assert(mockLastStatus==200 && !SensorConfigEdit::applicationError()[0]);
+  WebRequestBody::buffered=false;
   assert(ConfigManager::configurationBlocker().length()==0);
   // Removing an earlier slot must preserve a surviving installation's evidence.
   ConfigManager::begin("loggercfg");
@@ -543,12 +472,14 @@ int main() {
   assert(SensorManager::setMuted(1,false));
   assert(rebuilds==remoteRebuilds && sensorInitializations==remoteInitializations);
   // Web replies before a mute-only job applies, and pending edits remain locked.
-  mockReset();mockSetArg("s0.muted","true");web::postRequest(srv);
-  assert(mockLastStatus==303 && SensorConfigEdit::applicationPending());
+  WebRequestBody::buffered=true;mockReset();mockSetArg("id","0");mockSetArg("plain",R"({"muted":true})");handleSensorPut_(srv);
+  if(mockLastStatus!=200 || !SensorConfigEdit::applicationPending())fprintf(stderr,"Queued browser response %d id=%s body=%s: %s\n",mockLastStatus,srv.arg("id").c_str(),srv.arg("plain").c_str(),mockLastBody.c_str());
+  assert(mockLastStatus==200 && SensorConfigEdit::applicationPending());
   assert(!SensorManager::setMuted(1,true));
   SensorConfigEdit::serviceApplication();
   assert(!SensorConfigEdit::applicationPending() && live.muted());
   assert(rebuilds==remoteRebuilds && sensorInitializations==remoteInitializations);
+  WebRequestBody::buffered=false;
   // Rejected live application stays saved and blocks recording until repair.
   rejectMute=true;
   assert(!SensorManager::setMuted(0,false));
@@ -560,57 +491,39 @@ int main() {
   rejectMute=false;
   assert(SensorManager::setMuted(0,false));
   assert(!live.muted() && ConfigManager::configurationBlocker().length()==0);
-  // Sensors-list shortcuts use explicit saved state, not a retry-sensitive toggle.
-  const int listRebuilds = rebuilds;
-  const String listDisk = disk;
-  auto listMute = [&](const char* index, const char* value, const char* name) {
-    mockReset(); mockSetArg("mute_sensor_idx",index); mockSetArg("sensor_muted",value);
-    mockSetArg("expected_sensor_name",name); web::postRequest(srv);
-  };
-  for (const char* invalid : {"", "abc", "-1", "1x", "32", "999999999999999999999"}) {
-    listMute(invalid,"true","remote");
-    assert(mockLastStatus==400 && disk==listDisk && !SensorConfigEdit::applicationPending());
+  // Browser shortcuts use explicit values and a whole desired-state snapshot.
+  const int listRebuilds=rebuilds;const String listDisk=disk;
+  const String displayed=ConfigManager::revision();
+  mockReset();mockSetArg("id","1");mockSetArg("plain",R"({"muted":true})");
+  mockSetHeader("X-Config-Revision",displayed);handleSensorPut_(srv);assert(mockLastStatus==200);
+  assert(ConfigManager::revision()!=displayed && ConfigManager::get().sensors[1].mutedDefault);
+  const String afterMute=disk;handleSensorPut_(srv);assert(mockLastStatus==409 && disk==afterMute);
+  mockReset();mockSetArg("id","1");mockSetArg("plain",R"({"muted":false})");handleSensorPut_(srv);assert(mockLastStatus==200);
+  handleSensorPut_(srv);assert(mockLastStatus==200 && !ConfigManager::get().sensors[1].mutedDefault && rebuilds==listRebuilds);
+  const String beforeDelete=ConfigManager::revision();
+  mockReset();mockSetArg("id","0");mockSetHeader("X-Config-Revision",beforeDelete);handleSensorDelete_(srv);assert(mockLastStatus==200);
+  assert(ConfigManager::sensorCount()==1 && String(ConfigManager::get().sensors[0].name)=="remote");
+  const String afterDelete=disk;handleSensorDelete_(srv);assert(mockLastStatus==409 && disk==afterDelete);
+  // Local persistence and calibration edits also invalidate displayed snapshots.
+  const String prior=ConfigManager::revision();assert(SensorManager::setMuted(0,true));assert(ConfigManager::revision()!=prior);
+  Calibration changed;assert(ConfigManager::loadCalibrationByIndex(0,changed));const String beforeCalibration=ConfigManager::revision();
+  changed.capture_n++;assert(ConfigManager::saveCalibrationByIndex(0,changed));assert(ConfigManager::revision()!=beforeCalibration);
+  WebRequestBody::buffered=true;mockReset();
+  const String originalGlobals=ConfigManager::revision();
+  mockSetArg("plain",R"({"sample_rate_hz":200,"debounce_ms":75,"log_level":5,"startup_log_to_sd":true,"wifi_networks":[{"ssid":"Home","password":"secret-pass","min_rssi":-60,"hidden":false,"static_ip":true,"ip":"192.168.1.20","gateway":"192.168.1.1","subnet":"255.255.255.0","dns1":"0.0.0.0"},{"ssid":""},{"ssid":""},{"ssid":""},{"ssid":""}]})");
+  handleConfigPut_(srv);assert(mockLastStatus==200);
+  assert(ConfigManager::get().sampleRateHz==200 && ConfigManager::get().debounceMs==75 && globalDebounce==75);
+  assert(ConfigManager::get().startupLogToSd && ConfigManager::get().logLevelOverride==5);
+  assert(ConfigManager::get().wifiNetworkCount==1 && ConfigManager::get().wifi[0].dns1[3]==1);
+  assert(ConfigManager::revision()!=originalGlobals);
+  JsonDocument globals;assert(!deserializeJson(globals,mockLastBody.c_str()));
+  assert(globals["config"]["wifi_networks"][0]["password_set"]==true && globals["config"]["wifi_networks"][0]["password"].isNull());
+  const String savedGlobals=disk;
+  for(const char* invalid:{R"({"wifi_ap_password":"short"})",R"({"wifi_mode":"invalid"})",R"({"debounce_ms":-1})",R"({"wifi_enabled_default":"yes"})",R"({"logger_name":"bad\nline"})",R"({"log_level":6})"}) {
+    mockSetArg("plain",invalid);handleConfigPut_(srv);assert(mockLastStatus==400 && disk==savedGlobals);
   }
-  listMute("1","invalid","remote"); assert(mockLastStatus==400 && disk==listDisk);
-  listMute("1","true","wrong sensor"); assert(mockLastStatus==409 && disk==listDisk);
-  saveOk=false; listMute("1","true","remote");
-  assert(mockLastStatus==500 && disk==listDisk && !ConfigManager::get().sensors[1].mutedDefault);
-  saveOk=true;
-  for (bool* guard : {&recording,&starting,&upload}) {
-    *guard=true; listMute("1","true","remote"); assert(mockLastStatus==423 && disk==listDisk);
-    mockReset(); mockSetArg("delete_sensor_idx","0"); mockSetArg("expected_sensor_name","front");
-    web::postRequest(srv); assert(mockLastStatus==423 && ConfigManager::sensorCount()==2);
-    *guard=false;
-  }
-  HtmlUtil::htmx=true; listMute("1","true","remote");
-  assert(mockLastStatus==200 && mockHeaders["HX-Redirect"]=="/config/sensors?ok=1");
-  assert(SensorConfigEdit::applicationPending() && ConfigManager::get().sensors[1].mutedDefault);
-  SensorConfigEdit::serviceApplication();
-  assert(!SensorConfigEdit::applicationPending() && rebuilds==listRebuilds);
-  HtmlUtil::htmx=false;
-  listMute("1","false","remote"); assert(mockLastStatus==303 && mockHeaders["Location"]=="/config/sensors?ok=1");
-  SensorConfigEdit::serviceApplication();
-  listMute("1","false","remote"); // Repeated submission keeps the explicit state.
-  SensorConfigEdit::serviceApplication();
-  assert(!ConfigManager::get().sensors[1].mutedDefault && rebuilds==listRebuilds);
-  const String beforeListDelete = disk;
-  saveOk=false;
-  mockReset(); mockSetArg("delete_sensor_idx","0"); mockSetArg("expected_sensor_name","front");
-  web::postRequest(srv);
-  assert(mockLastStatus==500 && disk==beforeListDelete && ConfigManager::sensorCount()==2);
-  assert(String(ConfigManager::get().sensors[0].name)=="front" && String(ConfigManager::get().sensors[1].name)=="remote");
-  saveOk=true;
-  for (const char* invalid : {"abc","-1","32","999999999999999999999"}) {
-    mockReset(); mockSetArg("delete_sensor_idx",invalid); web::postRequest(srv);
-    assert(mockLastStatus==400 && disk==beforeListDelete);
-  }
-  mockReset(); mockSetArg("delete_sensor_idx","0"); mockSetArg("expected_sensor_name","front");
-  web::post(srv);
-  assert(mockLastStatus==303 && ConfigManager::sensorCount()==1);
-  assert(String(ConfigManager::get().sensors[0].name)=="remote");
-  const String afterListDelete = disk;
-  mockReset(); mockSetArg("delete_sensor_idx","0"); mockSetArg("expected_sensor_name","front");
-  web::postRequest(srv); assert(mockLastStatus==409 && disk==afterListDelete && ConfigManager::sensorCount()==1);
-  listMute("0","true","front"); assert(mockLastStatus==409 && disk==afterListDelete);
-  puts("persistent mute and sensor-list actions: save rollback, locks, stale identities, validation and browser/HTMX redirects pass");
+  saveOk=false;mockSetArg("plain",R"({"logger_name":"Not saved"})");handleConfigPut_(srv);saveOk=true;
+  assert(mockLastStatus==500 && disk==savedGlobals);
+  WebRequestBody::buffered=false;
+  puts("sensor API: persistence, rollback, locks, desired/effective state, queued browser application and stale snapshots passed");
 }

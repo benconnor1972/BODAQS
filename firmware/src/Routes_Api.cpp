@@ -1,3 +1,7 @@
+#include "WebRequestBody.h"
+#include "WebRevision.h"
+#include "ButtonManager.h"
+#include "DebugLog.h"
 #include "../can-fd/common/network/bodaqs_can_link.h"
 #include "RemoteImuRecording.h"
 #include "RecordingReadiness.h"
@@ -194,6 +198,8 @@ static String jsonString_(JsonDocument& doc) {
 
 static void sendJson_(WebServer& srv, int statusCode, JsonDocument& doc) {
   srv.sendHeader(F("Cache-Control"), F("no-store"));
+  doc["configuration_revision"] = ConfigManager::revision();
+  srv.sendHeader("X-Config-Revision", doc["configuration_revision"].as<String>());
   srv.send(statusCode, F("application/json"), jsonString_(doc));
 }
 
@@ -711,18 +717,20 @@ static void handleData_(WebServer& srv) {
 }
 
 static bool readJsonBody_(WebServer& srv, JsonDocument& doc) {
-  const String body = srv.arg("plain");
+  const String body = WebRequestBody::body(srv);
+  if (srv.hasHeader("X-Config-Revision") && body.length() > 8192) { sendError_(srv, 413, "body_too_large", "Browser JSON body exceeds 8192 bytes."); return false; }
   if (!body.length()) {
     sendError_(srv, 400, "missing_body", "Request body must be JSON.");
     return false;
   }
 
-  DeserializationError err = deserializeJson(doc, body);
+  DeserializationError err = deserializeJson(doc, body.c_str());
   if (err) {
     sendError_(srv, 400, "invalid_json", "Request body is not valid JSON.");
     return false;
   }
 
+  if (WebRequestBody::isCurrent(srv) && !doc.is<JsonObject>()) {sendError_(srv,400,"invalid_json","Expected a JSON object.");return false;}
   return true;
 }
 
@@ -863,6 +871,7 @@ static bool configEditLocked_() {
 }
 
 static bool rejectConfigEditLocked_(WebServer& srv) {
+  if (!WebRevision::matches(srv)) return true;
   if (!configEditLocked_()) return false;
   sendError_(srv, 423, "config_locked", "Configuration is locked while recording starts, runs, or stops, or upload mode is active. Stop recording, then retry. Nothing was changed.");
   return true;
@@ -1090,6 +1099,13 @@ static void addSensorJson_(JsonObject obj, uint8_t index, const SensorSpec& sp, 
   obj["recording_representation"]="counts_or_native_evidence";
   obj["output_mode_scope"]="idle_preview";
 #endif
+  if (includeParams && (sp.type==SensorType::BMI270ImuI2C || sp.type==SensorType::LSM6DSO32XImu)) {
+    auto orientation=obj["installation_orientation"].to<JsonObject>();
+    for(uint16_t key=0;key<sp.params.size();++key) {
+      const char* name=sp.params.keyAt(key);
+      if(name && !strncmp(name,"orient_",7))orientation[name]=sp.params.valueAt(key);
+    }
+  }
   if (includeParams) addSensorParamsJson_(obj, sp);
 }
 
@@ -1112,6 +1128,22 @@ static void addConfigGlobalsJson_(JsonObject obj, const LoggerConfig& cfg) {
   obj["oled_logging_policy"] =
       ConfigManager::oledLoggingPolicyKey(cfg.oledLoggingPolicy);
   obj["can_master_mode"] = ConfigManager::canMasterModeKey(cfg.canMasterMode);
+  obj["startup_log_to_sd"] = cfg.startupLogToSd;
+  obj["debounce_ms"] = cfg.debounceMs;
+  obj["log_level"] = cfg.logLevelOverride == 0xFF ? -1 : cfg.logLevelOverride;
+  JsonArray networks = obj["wifi_networks"].to<JsonArray>();
+  for (const auto& w : cfg.wifi) {
+    JsonObject network = networks.add<JsonObject>();
+    network["ssid"] = w.ssid; network["password_set"] = w.password[0] != 0;
+    network["min_rssi"] = w.minRssi; network["hidden"] = w.hidden; network["static_ip"] = w.staticIp;
+    char mac[18] = {};
+    if (w.bssidSet) snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", w.bssid[0],w.bssid[1],w.bssid[2],w.bssid[3],w.bssid[4],w.bssid[5]);
+    network["bssid"] = mac;
+    auto ip = [&](const char* key, const uint8_t* address) {
+      char text[16]; snprintf(text,sizeof(text),"%u.%u.%u.%u",address[0],address[1],address[2],address[3]); network[key]=text;
+    };
+    ip("ip",w.ip); ip("gateway",w.gateway); ip("subnet",w.subnet); ip("dns1",w.dns1);
+  }
   obj["sensor_count"] = cfg.sensorCount();
   JsonObject migration=obj["production_migration"].to<JsonObject>();
   migration["pending"]=ConfigManager::migrationPending();
@@ -1129,13 +1161,87 @@ static void handleConfigGet_(WebServer& srv) {
   sendJson_(srv, 200, doc);
 }
 
+static bool validateBrowserGlobals_(WebServer& srv, JsonDocument& request) {
+  if (!WebRequestBody::isCurrent(srv)) return true;
+  auto invalid=[&]() {sendError_(srv,400,"invalid_configuration","Invalid setting type, range, length or line break.");return false;};
+  struct TextField {const char* key;size_t capacity;};
+  for(const auto& field : {TextField{"logger_name",32}, {"tz",64}, {"ntp_servers",128}, {"time_check_url",96}, {"wifi_ap_ssid",32}, {"wifi_ap_password",64}}) {
+    if(request[field.key].isNull())continue;
+    if(!request[field.key].is<const char*>())return invalid();
+    const char* value=request[field.key];
+    if(strlen(value)>=field.capacity || strchr(value,'\r') || strchr(value,'\n'))return invalid();
+    if(!strcmp(field.key,"wifi_ap_password") && strlen(value)<8)return invalid();
+    if(!strcmp(field.key,"wifi_ap_ssid") && !*value)return invalid();
+  }
+  for(const char* key : {"recording_best_effort","omit_metadata","startup_log_to_sd","wifi_enabled_default","wifi_auto_time_on_rtc_invalid"})
+    if(!request[key].isNull() && !request[key].is<bool>())return invalid();
+  for(const char* key : {"sample_rate_hz","debounce_ms","auto_sleep_idle_ms","wifi_idle_timeout_ms"})
+    if(!request[key].isNull() && !request[key].is<uint32_t>())return invalid();
+  if(!request["log_level"].isNull() && !request["log_level"].is<int>())return invalid();
+  if(!request["timestamp_mode"].isNull() && request["timestamp_mode"]!="human" && request["timestamp_mode"]!="fast")return invalid();
+  if(!request["wifi_mode"].isNull()) {WiFiMode mode;if(!request["wifi_mode"].is<const char*>() || !ConfigManager::parseWifiMode(request["wifi_mode"],mode))return invalid();}
+  if(!request["oled_logging_policy"].isNull()) {OledLoggingPolicy policy;if(!request["oled_logging_policy"].is<const char*>() || !ConfigManager::parseOledLoggingPolicy(request["oled_logging_policy"],policy))return invalid();}
+  return true;
+}
+
 static void handleConfigPut_(WebServer& srv) {
   if (rejectConfigEditLocked_(srv)) return;
 
   JsonDocument req;
-  if (!readJsonBody_(srv, req)) return;
+  if (!readJsonBody_(srv, req) || !validateBrowserGlobals_(srv,req)) return;
 
   LoggerConfig tmp = ConfigManager::get();
+  if (!req["startup_log_to_sd"].isNull()) tmp.startupLogToSd = req["startup_log_to_sd"] | tmp.startupLogToSd;
+  if (!req["debounce_ms"].isNull()) {
+    if (!req["debounce_ms"].is<unsigned>() || req["debounce_ms"].as<unsigned>() > 65535) { sendError_(srv,400,"invalid_debounce","debounce_ms must be 0-65535"); return; }
+    tmp.debounceMs = req["debounce_ms"];
+  }
+  if (!req["log_level"].isNull()) {
+    const int value = req["log_level"] | -2;
+    if (value < -1 || value > 5) { sendError_(srv,400,"invalid_log_level","log_level must be -1 (default) or 0-5"); return; }
+    tmp.logLevelOverride = value < 0 ? 0xFF : value;
+  }
+  if (!req["wifi_networks"].isNull()) {
+    JsonArrayConst networks = req["wifi_networks"].as<JsonArrayConst>();
+    if (networks.size() != 5) { sendError_(srv,400,"invalid_networks","Exactly five Wi-Fi slots required"); return; }
+    tmp.wifiNetworkCount = 0;
+    for (unsigned i=0; i<5; ++i) {
+      auto& target = tmp.wifi[i]; JsonObjectConst source = networks[i];
+      if (!source["ssid"].is<const char*>() || strlen(source["ssid"]) > 63) { sendError_(srv,400,"invalid_network","Invalid SSID"); return; }
+      if(strchr(source["ssid"].as<const char*>(), '\r') || strchr(source["ssid"].as<const char*>(), '\n')) {sendError_(srv,400,"invalid_network","Invalid SSID line break");return;}
+      for(const char* key:{"hidden","static_ip","clear_password"}) if(!source[key].isNull() && !source[key].is<bool>()) {sendError_(srv,400,"invalid_network","Network flags must be boolean");return;}
+      if(!source["min_rssi"].isNull() && !source["min_rssi"].is<int>()) {sendError_(srv,400,"invalid_network","RSSI must be an integer");return;}
+      if(!source["password"].isNull() && !source["password"].is<const char*>()) {sendError_(srv,400,"invalid_network","Password must be text");return;}
+      source["ssid"].as<String>().toCharArray(target.ssid,sizeof(target.ssid));
+      if (target.ssid[0]) ++tmp.wifiNetworkCount;
+      if (source["password"].is<const char*>()) {
+        if (strlen(source["password"]) > 63 || strchr(source["password"].as<const char*>(), '\r') || strchr(source["password"].as<const char*>(), '\n')) { sendError_(srv,400,"invalid_network","Invalid password"); return; }
+        source["password"].as<String>().toCharArray(target.password,sizeof(target.password));
+      }
+      if (source["clear_password"] == true) target.password[0]=0;
+      const int rssi = source["min_rssi"] | -127;
+      if (rssi != -127 && (rssi < -100 || rssi > -10)) { sendError_(srv,400,"invalid_network","Invalid minimum RSSI"); return; }
+      target.minRssi=rssi; target.hidden=source["hidden"] | false; target.staticIp=source["static_ip"] | false;
+      const String bssid=source["bssid"] | "";
+      target.bssidSet=bssid.length();
+      if (target.bssidSet) {
+        unsigned b[6]; char tail;
+        if (sscanf(bssid.c_str(),"%x:%x:%x:%x:%x:%x%c",&b[0],&b[1],&b[2],&b[3],&b[4],&b[5],&tail)!=6) { sendError_(srv,400,"invalid_network","Invalid BSSID"); return; }
+        for (unsigned n=0;n<6;++n) { if (b[n]>255) {sendError_(srv,400,"invalid_network","Invalid BSSID");return;} target.bssid[n]=b[n]; }
+      }
+      auto parseIp=[&](const char* key,uint8_t* destination) {
+        const String value=source[key] | "0.0.0.0"; IPAddress address;
+        if (!address.fromString(value)) return false;
+        for (unsigned b=0;b<4;++b) destination[b]=address[b];
+        return true;
+      };
+      if (!parseIp("ip",target.ip) || !parseIp("gateway",target.gateway) || !parseIp("subnet",target.subnet) || !parseIp("dns1",target.dns1) ||
+          (target.staticIp && ((!target.ip[0] && !target.ip[1] && !target.ip[2] && !target.ip[3]) || (!target.gateway[0] && !target.gateway[1] && !target.gateway[2] && !target.gateway[3]) || (!target.subnet[0] && !target.subnet[1] && !target.subnet[2] && !target.subnet[3])))) {
+        sendError_(srv,400,"invalid_network","Invalid static IP configuration"); return;
+      }
+      if (target.staticIp && !target.dns1[0] && !target.dns1[1] && !target.dns1[2] && !target.dns1[3]) memcpy(target.dns1,target.gateway,4);
+    }
+  }
 
   if(!req["recording_best_effort"].isNull()) { if(!req["recording_best_effort"].is<bool>()) {sendError_(srv,400,"invalid_membership","recording_best_effort must be boolean");return;} tmp.recordingBestEffort=req["recording_best_effort"].as<bool>(); }
   if (!req["logger_name"].isNull()) {
@@ -1224,8 +1330,15 @@ static void handleConfigPut_(WebServer& srv) {
     sendError_(srv, 500, "save_failed", "Failed to save configuration.");
     return;
   }
-  DisplayManager::setLoggingPolicy(ConfigManager::get().oledLoggingPolicy);
-  CanMasterManager::applyConfig(ConfigManager::get());
+  const LoggerConfig& live = ConfigManager::get();
+  StorageManager_setSampleRate(live.sampleRateHz);
+  RTCManager_setHumanReadable(live.timestampHuman);
+  RTCManager_setTimezone(live.tz);
+  ButtonManager_setDebounceAll(live.debounceMs);
+  if (live.logLevelOverride != 0xFF) Log_setLevel((LogLevel)live.logLevelOverride);
+  else Log_resetLevel();
+  DisplayManager::setLoggingPolicy(live.oledLoggingPolicy);
+  CanMasterManager::applyConfig(live);
   handleConfigGet_(srv);
 }
 
@@ -1245,6 +1358,7 @@ static void handleSensorTypes_(WebServer& srv) {
     SensorType::LSM6DSO32XImu,
   };
   for (const auto type : types) {
+    if (srv.hasArg("type") && srv.arg("type") != SensorRegistry::typeKey(type)) continue;
     const SensorTypeInfo* ti = SensorRegistry::lookup(type);
     if (!ti) continue;
     JsonObject item = arr.add<JsonObject>();
@@ -1263,6 +1377,8 @@ static void handleSensorTypes_(WebServer& srv) {
       if (pd.def) p["default"] = pd.def;
       if (pd.choices) p["choices"] = (strcasecmp(pd.key, "output_mode") == 0) ? "RAW,LINEAR" : pd.choices;
       if (pd.help) p["help"] = pd.help;
+      if (pd.minv) p["min"] = pd.minv;
+      if (pd.maxv) p["max"] = pd.maxv;
     }
   }
   sendJson_(srv, 200, doc);
@@ -1273,7 +1389,10 @@ static void handleSensorsGet_(WebServer& srv) {
   addEnvelope_(doc, "bodaqs.logger.sensors");
   JsonArray arr = doc["sensors"].to<JsonArray>();
   const uint8_t n = ConfigManager::sensorCount();
-  for (uint8_t i = 0; i < n; ++i) {
+  const unsigned offset = srv.hasArg("offset") ? (unsigned)srv.arg("offset").toInt() : 0;
+  const unsigned limit = srv.hasArg("limit") ? std::max(1L,std::min(32L,srv.arg("limit").toInt())) : 32;
+  doc["total"] = n;
+  for (unsigned i = offset; i < n && i < offset + limit; ++i) {
     SensorSpec sp;
     if (!ConfigManager::getSensorSpec(i, sp)) continue;
     JsonObject item = arr.add<JsonObject>();
@@ -1283,17 +1402,12 @@ static void handleSensorsGet_(WebServer& srv) {
 }
 
 static bool readSensorIndexArg_(WebServer& srv, uint8_t& out) {
-  if (!srv.hasArg("id")) {
-    sendError_(srv, 400, "missing_sensor_id", "Missing required query argument: id.");
-    return false;
-  }
-  const int id = srv.arg("id").toInt();
-  if (id < 0 || id >= (int)ConfigManager::sensorCount()) {
-    sendError_(srv, 404, "unknown_sensor", "Sensor index is not configured.");
-    return false;
-  }
-  out = (uint8_t)id;
-  return true;
+  const String text = WebRequestBody::isCurrent(srv) ? WebRequestBody::sensorId(srv) : srv.arg("id");
+  if (!text.length() || text.length() > 2) { sendError_(srv,400,"missing_sensor_id","A valid sensor id is required."); return false; }
+  for (unsigned i=0;i<text.length();++i) if (!isdigit((unsigned char)text[i])) {sendError_(srv,400,"invalid_sensor_id","Invalid sensor id.");return false;}
+  const int id=text.toInt();
+  if (id>=ConfigManager::sensorCount()) {sendError_(srv,404,"unknown_sensor","Sensor is not configured.");return false;}
+  out=id;return true;
 }
 
 static void handleSensorGet_(WebServer& srv) {
@@ -1332,8 +1446,8 @@ static void seedSensorDefaults_(SensorSpec& sp) {
 
 static bool commitSensorEdit_(WebServer& srv, SensorConfigEdit& edit, const LoggerConfig& cfg) {
   char detail[160] = {};
-  const auto result = edit.commit(cfg, detail, sizeof(detail));
-  if (result == SensorConfigEdit::Result::Applied) return true;
+  const auto result = edit.commit(cfg, detail, sizeof(detail), WebRequestBody::isCurrent(srv));
+  if (result == SensorConfigEdit::Result::Applied || result == SensorConfigEdit::Result::Queued) return true;
   JsonDocument doc;
   addEnvelope_(doc, "bodaqs.logger.sensor_edit");
   doc["saved"] = result == SensorConfigEdit::Result::SavedNotApplied;
@@ -1438,6 +1552,7 @@ static void handleSensorPut_(WebServer& srv) {
 
   JsonDocument req;
   if (!readJsonBody_(srv, req)) return;
+  req.remove("id");
 
   SensorConfigEdit edit;
   if (!edit.ready()) { sendError_(srv, 503, "editor_unavailable", "Sensor editor unavailable."); return; }
@@ -1464,6 +1579,7 @@ static void handleSensorPut_(WebServer& srv) {
   doc["restart_recommended"] = false;
   doc["saved"] = true;
   doc["runtime_rebuilt"] = edit.runtimeRebuilt();
+  doc["application_pending"] = SensorConfigEdit::applicationPending();
   JsonObject sensor = doc["sensor"].to<JsonObject>();
   addSensorJson_(sensor, idx, sp, true);
   sendJson_(srv, 200, doc);
@@ -1504,6 +1620,7 @@ static void handleSensorPost_(WebServer& srv) {
   doc["restart_recommended"] = false;
   doc["saved"] = true;
   doc["runtime_rebuilt"] = edit.runtimeRebuilt();
+  doc["application_pending"] = SensorConfigEdit::applicationPending();
   JsonObject sensor = doc["sensor"].to<JsonObject>();
   addSensorJson_(sensor, idx, sp, true);
   sendJson_(srv, 201, doc);
@@ -1527,6 +1644,7 @@ static void handleSensorDelete_(WebServer& srv) {
   doc["restart_recommended"] = false;
   doc["saved"] = true;
   doc["runtime_rebuilt"] = edit.runtimeRebuilt();
+  doc["application_pending"] = SensorConfigEdit::applicationPending();
   sendJson_(srv, 200, doc);
 }
 
@@ -1547,6 +1665,10 @@ static void handleProductionMigrationApi_(WebServer& srv) {
 
 void registerApiRoutes(WebServer& srv) {
   WebServer* S = &srv;
+  WebRequestBody::registerJson(srv,"/api/ui/config",HTTP_PUT,[S](){noteHttpActivity_();handleConfigPut_(*S);});
+  WebRequestBody::registerJson(srv,"/api/ui/sensor",HTTP_PUT,[S](){noteHttpActivity_();handleSensorPut_(*S);});
+  WebRequestBody::registerJson(srv,"/api/ui/sensors",HTTP_POST,[S](){noteHttpActivity_();handleSensorPost_(*S);});
+  WebRequestBody::registerJson(srv,"/api/ui/config/migration",HTTP_POST,[S](){noteHttpActivity_();handleProductionMigrationApi_(*S);});
 
   S->on("/api/v1/device", HTTP_GET, [S]() {
     noteHttpActivity_();

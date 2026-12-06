@@ -15,7 +15,7 @@ def main():
     parser.add_argument("--compiler", default="g++")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    json_include = root / ".pio/libdeps/bodaqs_s3_mini_n4r2/ArduinoJson/src"
+    json_include = root / ".pio/libdeps/bodaqs_a8v1_0_7_0_alpha/ArduinoJson/src"
     if not (json_include / "ArduinoJson.h").exists():
         json_include = root / ".pio/libdeps/bodaqs_a8_production/ArduinoJson/src"
     if not (json_include / "ArduinoJson.h").exists():
@@ -35,20 +35,12 @@ def main():
         "static void addSensorJson_(", "static bool readSensorIndexArg_(",
         "static void handleSensorGet_(", "static void seedSensorDefaults_(",
         "static bool commitSensorEdit_(", "static bool applySensorJson_(", "static void handleSensorPut_(",
-        "static void handleSensorPost_(", "static void handleSensorDelete_(")))
-    web = (root / "src/Routes_Config.cpp").read_text(encoding="utf-8")
-    start = web.index('  S->on("/config/sensors", HTTP_POST')
-    start = web.index("    noteHttpActivity_();", start)
-    end = web.index("\n  });", start)
-    body = web[start:end].replace("commitSensorEdit_(", "web::commitSensorEdit_(").replace("parseLoggerOutputMode_(", "web::parseLoggerOutputMode_(").replace("rejectConfigEditLocked_(", "web::rejectConfigEditLocked_(")
-    fixture = fixture.replace("// PRODUCTION_WEB", "namespace web {\n" + "\n".join(
-        definition(web, sig) for sig in (
-            "static bool readSensorActionIndex_(", "static void sendSensorListSaved_(",
-            "static bool configEditLocked_(", "static bool rejectConfigEditLocked_(",
-            "static bool commitSensorEdit_(", "static OutputMode loggerSupportedOutputMode_(",
-            "static OutputMode parseLoggerOutputMode_(", "static const char* defaultNamePrefix_(",
-            "static String uniqueSensorName_(", "static bool analogInputConfigured_(")) +
-        "\nvoid postRequest(WebServer& srv) {\n" + body + "\n}\n}\n")
+        "static void handleSensorPost_(", "static void handleSensorDelete_(",
+        "static void addLoggerIdentity_(", "static void addConfigGlobalsJson_(", "static void handleConfigGet_(",
+        "static bool validateBrowserGlobals_(", "static void handleConfigPut_(")))
+    fixture = fixture.replace("// PRODUCTION_READ_BODY", definition(routes, "static bool readJsonBody_("))
+    revision = (root / "src/WebRevision.cpp").read_text(encoding="utf-8")
+    fixture = fixture.replace("// PRODUCTION_REVISION", definition(revision, "bool WebRevision::matches("))
     with tempfile.TemporaryDirectory(prefix="bodaqs-sensor-edit-") as temp:
         cpp, exe = Path(temp) / "runtime.cpp", Path(temp) / "runtime.exe"
         cpp.write_text(fixture, encoding="utf-8")

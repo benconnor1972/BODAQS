@@ -1,3 +1,4 @@
+#include "WebBundle.h"
 #include "LoggingManager.h"
 #include "StorageManager.h"
 #include <WiFi.h>
@@ -110,12 +111,12 @@ static void appendVfsProbe_(String& out, const char* label, const char* path) {
 // -------------------- public API --------------------
 void WebServerManager::begin(IsLoggingFn isLogging) {
   g_isLogging = isLogging;
-  (void)WebServerManager::prepareServer_();
+  // Allocate the server and routes only when a network is ready to serve.
 }
 
 void WebServerManager::attachConfig(LoggerConfig* cfg) {
   g_cfgPtr = cfg;
-  (void)WebServerManager::prepareServer_();
+  // Allocate the server and routes only when a network is ready to serve.
 }
 
 void WebServerManager::setStaConfig(const String& ssid, const String& password) {
@@ -172,8 +173,11 @@ bool WebServerManager::start() {
 
 void WebServerManager::stop() {
   if (g_server) {
-    g_server->stop();     // if available in your core; safe to call if it exists
+    g_server->stop();
+    delete g_server;
+    g_server = nullptr;
   }
+  WebBundle::end();
   g_running = false;
 }
 
@@ -188,7 +192,7 @@ bool WebServerManager::prepareServer_() {
     return false;
   }
 
-  static const char* kHeaderKeys[] = { "Range", "HX-Request" };
+  static const char* kHeaderKeys[] = { "Range", "HX-Request", "X-Config-Revision", "Content-Type" };
   g_server->collectHeaders(kHeaderKeys, sizeof(kHeaderKeys) / sizeof(kHeaderKeys[0]));
   setupRoutes();
   WS_LOGI("prepareServer: routes registered\n");
@@ -238,7 +242,7 @@ void WebServerManager::setupRoutes() {
   g_server->on("/", HTTP_GET, handleRoot);
 
   // Delegate
-  registerStaticRoutes(*g_server);
+  WebBundle::registerRoutes(*g_server);
   registerFileRoutes(*g_server);
   registerConfigRoutes(*g_server);
   registerApiRoutes(*g_server);
@@ -323,8 +327,7 @@ void WebServerManager::setupRoutes() {
 
 void WebServerManager::handleRoot() {
   noteHttpActivity_();
-  g_server->sendHeader(F("Location"), F("/files"));
-  g_server->send(303, "text/plain", "Files");
+  WebBundle::serveShell(*g_server);
 }
 
 void WebServerManager::handleNotFound() {

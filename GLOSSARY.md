@@ -4,6 +4,15 @@ Shared language for the logger, sensor nodes and recorded sensor data.
 
 ## Language
 
+**Logger web bundle**:
+The versioned collection of presentation resources that provides the logger's
+normal browser interface.
+
+**Logger recovery interface**:
+The logger's minimal browser interface for diagnosing unavailable web resources
+and restoring a compatible logger web bundle.
+
+
 **Desired configuration**:
 The sensor settings saved by the user and owned by the logger.
 

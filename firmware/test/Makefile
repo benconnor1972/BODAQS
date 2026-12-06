@@ -15,7 +15,7 @@ CXXFLAGS = -std=gnu++2a -I stubs -I ../src -Wall -Wno-unused
 CXXFLAGS += '-DBODAQS_FW_VERSION="0.4.1"' '-DBODAQS_FW_NAME="BODAQS"'
 
 # Production source files to compile (extend as more files are tested)
-PROD_SRCS = ../src/HtmlUtil.cpp ../src/Routes_Static.cpp ../src/BMI270FifoParser.cpp ../src/BdqV2Catalog.cpp ../src/BdqV2PrimaryStream.cpp ../src/BdqV2Writer.cpp ../src/BoardProfile.cpp ../src/CanMasterProtocol.cpp ../src/SensorParams.cpp ../src/SensorAssignment.cpp ../src/SensorDiagnostics.cpp ../src/SensorInventory.cpp ../src/UsbUploadSession.cpp
+PROD_SRCS = ../src/HtmlUtil.cpp ../src/BMI270FifoParser.cpp ../src/BdqV2Catalog.cpp ../src/BdqV2PrimaryStream.cpp ../src/BdqV2Writer.cpp ../src/BoardProfile.cpp ../src/CanMasterProtocol.cpp ../src/SensorParams.cpp ../src/SensorAssignment.cpp ../src/SensorDiagnostics.cpp ../src/SensorInventory.cpp ../src/UsbUploadSession.cpp
 
 # Stub source files
 STUB_SRCS = stubs/mocks.cpp stubs/HttpFileSender_stub.cpp
@@ -32,6 +32,13 @@ TEST_BIN = $(BUILD_DIR)/test_runner.exe
 test: $(TEST_BIN)
 	@echo "Running tests..."
 	"$(TEST_BIN)"
+	$(PYTHON) ../tools/test_web_bundle.py
+	$(PYTHON) ../tools/test_web_archive_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_web_file_policy_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_web_bundle_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_web_request_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_web_files_runtime.py --compiler "$(CXX)"
+	node --test web-ui/*.test.mjs
 	$(PYTHON) ../tools/test_production_package.py
 	$(PYTHON) ../tools/test_adc_setup_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_adc_acquisition_plan_runtime.py --compiler "$(CXX)"

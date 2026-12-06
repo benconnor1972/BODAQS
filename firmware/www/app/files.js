@@ -1,0 +1,99 @@
+import {element,button,field,read,section,details,form} from './dom.js';
+
+export async function files(ctx,path='/') {
+  if(!ctx.selection.move(path,globalThis.confirm)) {ctx.navigate(`files?path=${encodeURIComponent(ctx.selection.directory)}`);return {};}
+  let listing,offset=0,revision;
+  const page=ctx.mount('Files');
+  page.append(element('p',path));
+  const mode=element('p');page.append(mode);
+  const updateMode=state=>mode.textContent=state.upload_mode?'Upload mode active: manual file changes are locked.':state.storage_local?'Local SD available.':'SD unavailable or owned by USB.';
+  updateMode(ctx.state);
+  page.append(button('Enter upload mode',()=>ctx.mutate(()=>ctx.api.write('/api/v1/upload-mode/enter',{},null,'POST'),()=>ctx.refreshState())),button('Exit upload mode',()=>ctx.mutate(()=>ctx.api.write('/api/v1/upload-mode/exit',{},null,'POST'),()=>ctx.refreshState())));
+  if(path!=='/') {
+    const parent=path.substring(0,path.lastIndexOf('/'))||'/';
+    page.append(element('p')).append(element('a','Parent directory',{href:`#files?path=${encodeURIComponent(parent)}`}));
+  }
+  const actions=element('div',null,{class:'actions'}),selectionStatus=element('span');
+  page.append(actions);
+  const tableHost=element('div');page.append(tableHost);
+  const paging=element('div',null,{class:'actions'});page.append(paging);
+  const selected=()=>ctx.selection.paths;
+  const refreshSelection=()=>selectionStatus.textContent=`${selected().length}/40 files selected`;
+  actions.append(button('Select page',()=>{
+    try {for(const entry of listing.entries)if(!entry.directory&&!entry.protected)ctx.selection.set(entry.path,true);renderTable();}
+    catch(error){ctx.error(error);renderTable();}
+  }),button('Clear selection',()=>{ctx.selection.selected.clear();renderTable();}),selectionStatus);
+  actions.append(button('Download selected',async()=>{
+    for(const path of selected()) {
+      const link=element('a',null,{href:`/download?path=${encodeURIComponent(path)}`,download:path.split('/').pop()});
+      page.append(link);link.click();link.remove();await new Promise(resolve=>setTimeout(resolve,900));
+    }
+    ctx.message('Selected downloads requested. Check browser download status.');
+  }));
+  const zipFrame=element('iframe',null,{name:'zip-download',hidden:''});page.append(zipFrame);
+  actions.append(button('Download ZIP',()=>{
+    if(!selected().length){ctx.message('Select files first.');return;}
+    const download=element('form',null,{method:'POST',action:'/download_zip',target:'zip-download'});
+    download.append(element('input',null,{type:'hidden',name:'dir',value:path}));
+    for(const selectedPath of selected())download.append(element('input',null,{type:'hidden',name:'path',value:selectedPath}));
+    page.append(download);download.submit();download.remove();ctx.message('ZIP download requested. Check browser download status.');
+  }));
+  actions.append(button('Delete selected',()=>{
+    if(!selected().length || !confirm(`Delete ${selected().length} selected files?`))return;
+    ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'delete',directory:path,revision,paths:selected()},null,'POST'),async result=>{
+      for(const item of result.results)if(item.ok)ctx.selection.set(item.path,false);
+      details(page,'Delete results',result);await load(0);
+    });
+  },'danger'));
+  const uploadForm=form(page,async()=>{
+    if(replace.checked && !confirm("Replace existing files with the selected uploads?"))return;
+    for(const file of upload.files) {
+      const body=new FormData();body.append('file',file);
+      const result=await ctx.mutate(()=>ctx.api.form(`/api/ui/files/upload?path=${encodeURIComponent(path)}&replace=${replace.checked?1:0}`,body),()=>{});
+      if(!result)break;
+    }
+    await load(0);
+  });
+  const uploads=section(uploadForm,'Upload files');
+  const upload=field(uploads,'Files','',{type:'file'});upload.multiple=true;
+  const replace=field(uploads,'Replace existing files',false,{type:'checkbox',help:'Explicit confirmation is required. Interrupted replacements may leave a recovery backup beside the target.'});
+  uploadForm.append(element('button','Upload',{type:'submit'}));
+  const folderForm=form(page,()=>{
+    const name=read(folderName).trim();
+    if(!name || name.includes('/') || name.includes('\\')){ctx.message('Enter one folder name.',true);return;}
+    ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'mkdir',path:`${path==='/'?'':path}/${name}`},null,'POST'),()=>load(0));
+  });
+  const folder=section(folderForm,'New folder'),folderName=field(folder,'Folder name','');folderForm.append(element('button','Create folder',{type:'submit'}));
+  function renderTable() {
+    const table=element('table'),header=element('tr');
+    for(const title of ['Select','Name','Size','Actions'])header.append(element('th',title));table.append(header);
+    for(const entry of listing.entries) {
+      const row=element('tr'),choose=element('td');
+      if(!entry.directory&&!entry.protected) {
+        const input=element('input',null,{type:'checkbox','aria-label':`Select ${entry.name}`});input.checked=ctx.selection.selected.has(entry.path);
+        input.addEventListener('change',()=>{try{ctx.selection.set(entry.path,input.checked);}catch(error){input.checked=false;ctx.error(error);}refreshSelection();});choose.append(input);
+      }
+      const name=element('td');
+      if(entry.directory)name.append(element('a',`${entry.name}/`,{href:`#files?path=${encodeURIComponent(entry.path)}`}));
+      else name.textContent=entry.name;
+      const operations=element('td');
+      if(entry.protected)operations.append(element('span','Managed through recovery',{class:'muted'}));
+      else if(entry.directory)operations.append(button('Remove empty folder',()=>{
+        if(confirm(`Remove empty folder ${entry.name}?`))ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'rmdir',path:entry.path},null,'POST'),()=>load(0));
+      },'danger'));
+      else operations.append(element('a','Download',{href:`/download?path=${encodeURIComponent(entry.path)}`,download:entry.name}));
+      row.append(choose,name,element('td',entry.directory?'—':`${entry.size.toLocaleString()} B`),operations);table.append(row);
+    }
+    tableHost.replaceChildren(table);refreshSelection();
+    paging.replaceChildren(button('First page',()=>load(0).catch(ctx.error)),element('span',`${offset+1}–${Math.min(offset+40,listing.total)} of ${listing.total}`));
+    if(offset>0)paging.append(button('Previous',()=>load(Math.max(0,offset-40)).catch(ctx.error)));
+    if(listing.next>=0)paging.append(button('Next',()=>load(listing.next).catch(ctx.error)));
+  }
+  async function load(nextOffset) {
+    const response=await ctx.api.read(`/api/ui/files?path=${encodeURIComponent(path)}&offset=${nextOffset}${nextOffset&&revision?`&revision=${encodeURIComponent(revision)}`:''}`);
+    if(!ctx.active())return;
+    listing=response;offset=nextOffset;revision=response.revision;renderTable();
+  }
+  await load(0);
+  return {inspect:()=>ctx.api.read(`/api/ui/files?path=${encodeURIComponent(path)}&offset=0`),onState:updateMode};
+}

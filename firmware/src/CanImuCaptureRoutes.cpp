@@ -1,3 +1,4 @@
+#include "WebRevision.h"
 #include "CanImuCapture.h"
 #include "WebServer.h"
 #include <Arduino.h>
@@ -20,6 +21,7 @@ void respond(WebServer& server){
 void registerRoutes(WebServer& server){
   server.on("/api/imu/orientation",HTTP_GET,[&server](){respond(server);});
   server.on("/api/imu/orientation",HTTP_POST,[&server](){
+    if (!WebRevision::matches(server)) return;
     uint8_t sensor;if(!index(server,sensor)){server.send(400,"text/plain","Invalid sensor id");return;}
     const String action=server.arg("action");char error[128]={};bool ok=false;
     if(action=="capture")ok=start(sensor,error,sizeof error);
