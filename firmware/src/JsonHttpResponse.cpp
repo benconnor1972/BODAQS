@@ -35,7 +35,7 @@ private:
 bool send(WebServer& server, int status, const JsonDocument& document) {
   server.sendHeader("Cache-Control", "no-store");
   if (document.overflowed()) {
-    server.send(503, "application/json", "{\"error\":\"response_unavailable\",\"outcome_unknown\":true,\"message\":\"Response allocation failed; inspect current state before retrying.\"}");
+    server.send(503, "application/json", "{\"error\":\"response_unavailable\",\"outcome_unknown\":true,\"message\":\"Response allocation failed; reload the page and check the result before retrying.\"}");
     return false;
   }
   server.setContentLength(measureJson(document));

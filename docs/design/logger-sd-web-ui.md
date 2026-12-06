@@ -155,3 +155,16 @@ These are engineering follow-ups to the agreed design, not assumed results:
 ## Decision record
 
 See [ADR 0007](../adr/0007-sd-hosted-logger-web-ui.md). The complete design is accepted.
+
+### Subsequent user-directed UI changes (2026-12-06)
+
+Device feedback explicitly supersedes parity for the general state inspector,
+recording-format selector, and on-demand selected-file ZIP downloads: remove
+those features, including the ZIP HTTP route and generator. After ambiguous
+mutations or configuration conflicts, require an ordinary page reload and
+result check before another attempt; never replay a mutation automatically.
+Keep the assets lifecycle at `/recovery`, titled **Web UI assets**. Files use a
+header checkbox to select the current page or clear selection, consistent action
+buttons, a management link for `/www`, folder icons and compact inline upload
+and folder-creation forms. Local sensor assignment labels and the original
+palette/layout remain required; CAN-specific wording stays scoped to CAN sensors.

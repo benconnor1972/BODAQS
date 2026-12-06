@@ -20,7 +20,7 @@ function context(api,state) {
   return {ctx,dom,dirty:()=>dirty,submitted:()=>submitted};
 }
 
-test('settings preserves user edits while conflict inspection reads current configuration',async()=>{
+test('settings retains the displayed revision and omits the retired recording format control',async()=>{
   const writes=[];
   let config={logger_name:'Original',sample_rate_hz:100,log_format:'bodaqs_multi_stream_binary',log_level:-1,
     wifi_networks:Array.from({length:5},()=>({ssid:'',min_rssi:-127,ip:'0.0.0.0',gateway:'0.0.0.0',subnet:'0.0.0.0',dns1:'0.0.0.0'}))};
@@ -28,15 +28,17 @@ test('settings preserves user edits while conflict inspection reads current conf
     write:async(path,data,revision)=>{writes.push({path,data,revision});return {configuration_revision:'saved-revision'};}};
   const {ctx,dom,dirty}=context(api,{sample_rates:[100,200],log_formats:['bodaqs_multi_stream_binary']});
   const view=await settings(ctx);
+  assert.equal(document.querySelector('[name=log_format]'),null);
+  assert.equal(view.inspect,undefined);
   const name=document.querySelector('[name=logger_name]');name.value='Unsaved';name.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
   assert.equal(dirty(),true);
   config={...config,logger_name:'Changed elsewhere'};
-  assert.equal((await view.inspect()).config.logger_name,'Changed elsewhere');
   assert.equal(name.value,'Unsaved');
   document.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(writes[0].revision,'original-revision');
   assert.equal(writes[0].data.logger_name,'Unsaved');
+  assert.equal('log_format' in writes[0].data,false);
   assert.equal('wifi_ap_password' in writes[0].data,false);
   assert.equal('password' in writes[0].data.wifi_networks[0],false);
   assert.equal(view.revision(),'saved-revision');dom.window.close();
@@ -91,14 +93,39 @@ test('file selection survives paging and bundle rows have no mutation action',as
   }};
   const {ctx,dom}=context(api,{storage_local:true});
   await files(ctx,'/');
-  let checkbox=document.querySelector('table input');checkbox.checked=true;checkbox.dispatchEvent(new dom.window.Event('change'));
-  assert.match(document.querySelector('table').textContent,/Managed through recovery/);
+  let checkbox=document.querySelector('tbody input');checkbox.checked=true;checkbox.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(document.querySelector('a[href="/recovery"]').textContent,'Manage web UI assets');
   assert.equal([...document.querySelectorAll('table button')].some(item=>item.textContent==='Remove empty folder'),false);
   [...document.querySelectorAll('button')].find(item=>item.textContent==='Next').click();
   await new Promise(resolve=>setImmediate(resolve));
-  checkbox=document.querySelector('table input');checkbox.checked=true;checkbox.dispatchEvent(new dom.window.Event('change'));
+  checkbox=document.querySelector('tbody input');checkbox.checked=true;checkbox.dispatchEvent(new dom.window.Event('change'));
   assert.deepEqual(ctx.selection.paths,['/first.bdq','/last.bdq']);
   dom.window.close();
+});
+
+test('files uses a header selection checkbox, compact forms, folder icons and consistent actions',async()=>{
+  const entries=[{name:'ride.bdq',path:'/ride.bdq',size:12},
+    {name:'rides',path:'/rides',directory:true}, {name:'www',path:'/www',directory:true,protected:true}];
+  const api={read:async()=>({entries,total:3,next:-1,revision:'one'})};
+  const {ctx,dom}=context(api,{storage_local:true});await files(ctx,'/');
+  const toggle=document.querySelector('thead input[type=checkbox]');assert.ok(toggle);
+  toggle.checked=true;toggle.dispatchEvent(new dom.window.Event('change'));
+  assert.deepEqual(ctx.selection.paths,['/ride.bdq']);assert.equal(document.querySelector('tbody input').checked,true);
+  toggle.checked=false;toggle.dispatchEvent(new dom.window.Event('change'));assert.deepEqual(ctx.selection.paths,[]);
+  const labels=[...document.querySelectorAll('button')].map(node=>node.textContent);
+  assert.equal(labels.includes('Select page'),false);assert.equal(labels.includes('Clear selection'),false);
+  assert.equal(labels.includes('Download ZIP'),false);assert.equal(document.querySelector('iframe'),null);
+  const rows=document.querySelectorAll('tbody tr');
+  assert.ok(rows[0].querySelector('a[download]').classList.contains('button-link'));
+  assert.match(rows[1].cells[1].textContent,/📁.*rides/);
+  assert.equal(rows[2].querySelector('a[href="/recovery"]').textContent,'Manage web UI assets');
+  assert.equal(rows[2].querySelector('button'),null);
+  const upload=document.querySelector('input[type=file]').closest('form');
+  assert.ok(upload.classList.contains('inline-form'));assert.equal(upload.firstElementChild.textContent,'Upload');
+  assert.equal(upload.querySelector('small,fieldset'),null);assert.equal(upload.querySelector('input[type=file]').multiple,true);
+  const folder=[...document.querySelectorAll('form')].find(node=>node.textContent.includes('Create folder'));
+  assert.ok(folder.classList.contains('inline-form'));assert.equal(folder.firstElementChild.textContent,'Create folder');
+  assert.equal(folder.querySelector('fieldset'),null);dom.window.close();
 });
 
 test('upload recovery controls remain available while USB owns the card',async()=>{
@@ -114,6 +141,18 @@ test('upload recovery controls remain available while USB owns the card',async()
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(writes.map(args=>args[0]),['/api/v1/upload-mode/cancel-exit','/api/v1/upload-mode/retry-storage']);
   dom.window.close();
+});
+
+test('header selection rejects an over-cap page atomically and clears selections from other pages',async()=>{
+  const entries=[{name:'next.bdq',path:'/next.bdq',size:1}];
+  const api={read:async()=>({entries,total:1,next:-1,revision:'one'})};
+  const {ctx,dom}=context(api,{storage_local:true});const errors=[];ctx.error=error=>errors.push(error.message);
+  for(let index=0;index<40;index++)ctx.selection.set(`/previous-${index}.bdq`,true);
+  await files(ctx,'/');let toggle=document.querySelector('thead input');assert.equal(toggle.indeterminate,true);
+  toggle.checked=true;toggle.dispatchEvent(new dom.window.Event('change'));
+  assert.equal(ctx.selection.paths.length,40);assert.equal(ctx.selection.selected.has('/next.bdq'),false);assert.match(errors[0],/40/);
+  toggle=document.querySelector('thead input');toggle.click();
+  assert.deepEqual(ctx.selection.paths,[]);dom.window.close();
 });
 
 test('local BMI270 mounting fields are rendered from firmware metadata',async()=>{

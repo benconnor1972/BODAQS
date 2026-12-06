@@ -33,7 +33,7 @@ export async function sensors(ctx) {
   const provider=field(group,'Provider','local',{help:'local or can:0, can:1, can:2, can:3.'});
   const endpoint=field(group,'Endpoint','',{help:'Use the hardware endpoint identifier. Leave blank only when the firmware permits a default.'});
   editor.append(element('button','Add sensor',{type:'submit'}));ctx.watch(editor);
-  return {inspect:()=>ctx.api.read('/api/v1/sensors?offset=0&limit=1'),revision:()=>revision};
+  return {revision:()=>revision};
 }
 
 export async function sensor(ctx,index) {
@@ -98,5 +98,5 @@ export async function sensor(ctx,index) {
       details(state,'Latest save result',result);
     });
   }
-  return {inspect:()=>ctx.api.read(`/api/v1/sensor?id=${index}`),revision:()=>revision};
+  return {revision:()=>revision};
 }

@@ -15,7 +15,7 @@ Design accepted and implementation authorized on 2026-12-06.
 | Native and remote installation orientation | Mounting declarations, local capture, remote capture/inspect/cancel/clear | Native schema/declaration/invalidation tests; real CAN capture lifecycle, decode and persistence fixture; DOM fields |
 | File browsing and folders | 40-entry pages and mkdir/rmdir | Real temporary directory HTTP fixture, revision changes, path and ownership checks |
 | File upload and replacement | Streamed staging and explicitly confirmed replacement | HTTP fixture covers existing recovery artifact preservation and lock at completion |
-| Individual, selected and ZIP download | Streamed transfers and existing download operation | Independent Python ZIP decoder checks payload, CRC and declared length; oversized selection rejected |
+| Individual and selected download | Streamed individual transfers; ZIP option retired by subsequent user request | Production HTTP fixture checks individual binary payload and absence of the ZIP route |
 | Multi-file delete | Explicit confirmation and per-path result | HTTP partial-success fixture; browser selection across pages with 40-file limit |
 | Upload-mode enter/exit/cancel/retry | Compact USB state and recovery controls | Existing machine APIs retained; DOM verifies cancel/retry with unavailable SD |
 | No-internet operation | All runtime assets and API calls local | Bundle/dependency inspection; actual AP/browser matrix remains manual |
@@ -127,6 +127,31 @@ A8 1,995,369/198,196 bytes; S3 Mini RC3 2,024,549/207,324 bytes; Thing Plus S3
 against `6a860fab`; static RAM is unchanged from the initial SD-UI implementation.
 Bundle `0.1.1-087b899e9d` builds and verifies. These corrected artifacts have not
 yet been installed on the logger.
+
+### UI simplification following further device feedback
+
+The user explicitly retired the general state-inspection workflow, the recording
+format control and on-demand ZIP downloads. These supersede the earlier parity
+requirements for those features. The assets navigation link and embedded page
+are now titled **Web UI assets**; `/recovery` stays compatible. Files use a
+single header selection checkbox, button-styled download actions, a management
+link for protected assets, folder icons and compact inline upload/folder forms.
+
+All 16 browser tests pass, including actual app initialization without an
+inspector and blocked repeat mutations after an uncertain response. Header
+selection tests cover cross-page retention, clearing and atomic cap rejection.
+The production file HTTP fixture confirms the ZIP route is absent and checks
+individual binary downloads, locks, paging and upload cleanup. Production JSON
+response and bundle-lifecycle tests pass, as do package round-trip checks.
+The revised Files page was visually inspected in headless Edge using mock data.
+
+All three targets compile. Application flash/static RAM in bytes:
+A8 1,990,257/196,148; S3 Mini RC3 2,019,621/205,276; Thing Plus S3
+2,034,665/269,048. Removing the ZIP route saves 2,048 static RAM bytes on each
+target, and the A8 application is 5,112 flash bytes smaller than the 0.1.1
+correction. Runtime heap/stack margins still need measurement.
+Bundle `0.1.2-7a6b795e97` builds and verifies; this revision is not yet installed
+on the logger.
 
 ### Remaining physical gates
 

@@ -1,34 +1,25 @@
 import {ApiClient,Selection,compatible} from './client.js';
-import {element,button,details} from './dom.js';
+import {element} from './dom.js';
 import {settings} from './settings.js';
 import {sensors,sensor} from './sensors.js';
 import {files} from './files.js';
 
 const api=new ApiClient(),selection=new Selection();
 const page=document.querySelector('#page'),messageHost=document.querySelector('#message'),connection=document.querySelector('#connection');
-let state,view={},generation=0,dirty=false,busy=false,uncertain=false,connected=false,mounted=false;
+let state,view={},generation=0,dirty=false,busy=false,reloadRequired=false,connected=false,mounted=false;
 let acceptedHash=location.hash||'#files';
 
 function message(text,error=false) {messageHost.replaceChildren(element('p',text));messageHost.classList.toggle('error',error);}
 function error(error) {message(error.message||String(error),true);}
 function clean() {dirty=false;}
 function lock() {
-  const allowed=connected && state?.configuration_mutable && !busy && !uncertain;
+  const allowed=connected && state?.configuration_mutable && !busy && !reloadRequired;
   for(const button of page.querySelectorAll('button[type=submit]'))button.disabled=!allowed;
-}
-async function inspect() {
-  try {
-    await refreshState();
-    const result=await view.inspect?.();
-    if(result)details(messageHost,'Current logger state — compare with your unsaved edits',result);
-    uncertain=false;lock();
-    messageHost.append(element('p','Current state inspected. Review before choosing another action.'));
-  } catch(problem){error(problem);}
 }
 async function mutate(action,after) {
   if(busy){message('An operation is already in progress.');return null;}
-  if(uncertain){messageHost.append(button('Inspect current state',inspect));return null;}
-  if(!connected){message('Reconnect and inspect the logger before making changes.',true);return null;}
+  if(reloadRequired){message('Reload the page and check the result before making another change.',true);return null;}
+  if(!connected){message('Reconnect to the logger before making changes.',true);return null;}
   busy=true;lock();
   try {
     const result=await action();
@@ -37,10 +28,9 @@ async function mutate(action,after) {
     return result;
   } catch(problem) {
     error(problem);
-    if(problem.uncertain) {uncertain=true;messageHost.append(button('Inspect current state',inspect));}
-    else if(problem.status===409 || problem.data?.saved) {
-      messageHost.append(button('Inspect current state',inspect));
-      if(problem.data)details(messageHost,'Logger response',problem.data);
+    if(problem.uncertain || problem.status===409 || problem.data?.saved) {
+      reloadRequired=true;
+      messageHost.append(element('p','Reload the page and check the result before making another change.'));
     }
     return null;
   } finally {busy=false;lock();}
@@ -48,7 +38,7 @@ async function mutate(action,after) {
 async function refreshState() {
   try {
     const current=await api.read('/api/ui/state');
-    if(!compatible(current))throw new Error('This bundle is incompatible with the logger. Open UI recovery to select a compatible bundle.');
+    if(!compatible(current))throw new Error('This bundle is incompatible with the logger. Open Web UI assets to select a compatible bundle.');
     state=current;connected=true;
     document.querySelector('#name').textContent=`BODAQS data logger: ${state.logger_name}`;
     const mode=state.wifi_mode==='access_point'?'Access point':'Station';
@@ -92,7 +82,6 @@ window.addEventListener('hashchange',()=>{
   clean();acceptedHash=location.hash;render();
 });
 window.addEventListener('beforeunload',event=>{if(dirty||busy){event.preventDefault();event.returnValue='';}});
-document.querySelector('nav').append(button('Inspect current state',inspect));
 await render();
 // Reads only, one request at a time. Reconnection never replays an operation or
 // rebuilds a form containing unsaved edits.

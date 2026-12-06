@@ -20,7 +20,7 @@ test('lost mutation response is uncertain and is never replayed', async () => {
   assert.equal(calls,1);
 });
 
-test('a committed operation with an unavailable response requires inspection',async()=>{
+test('a committed operation with an unavailable response reports an uncertain outcome',async()=>{
   const api=new ApiClient(async()=>new Response(JSON.stringify({error:'response_unavailable',outcome_unknown:true}),{status:503}));
   await assert.rejects(api.write('/api/ui/config',{logger_name:'Saved'},'revision'),error=>error.uncertain===true);
 });

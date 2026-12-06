@@ -1,9 +1,8 @@
-"""Exercise real file HTTP routes against temporary directories and independent ZIP decoding."""
+"""Exercise real file HTTP routes against temporary directories and retired ZIP route rejection."""
 import argparse
 from pathlib import Path
 import subprocess
 import tempfile
-import zipfile
 from web_host_support import write_arduino,json_include
 
 
@@ -83,24 +82,21 @@ int main(int,char** argv) {
  WebTest::locked=true;server.incoming.status=UPLOAD_FILE_END;upload.upload();upload.request();WebTest::locked=false;
  assert(!std::filesystem::exists(WebTest::root/"blocked.bdq"));
 
- server.argumentList={{"path","/file-01.bdq"},{"path","/file-02.bdq"}};
- server.request("/download_zip",HTTP_POST,{{"dir","/"}});assert(server.code==200 && server.body.length()==server.contentLength);
- std::ofstream zip(argv[2],std::ios::binary);zip.write(server.body.c_str(),server.body.length());zip.close();
- server.argumentList.assign(41,{"path","/file-01.bdq"});server.request("/download_zip",HTTP_POST,{{"dir","/"}});assert(server.code==413);
+ assert(server.routes.count("/download_zip1")==0);
+ server.request("/download",HTTP_GET,{{"path","/file-02.bdq"}});assert(server.code==200);
+ const uint8_t expected[]={0x42,0x44,0x51,0,0xff,2};
+ assert(server.body.length()==sizeof(expected) && !memcmp(server.body.c_str(),expected,sizeof(expected)));
  assert(StorageFilesystem::ownership().requestExternal());server.request("/api/ui/files",HTTP_GET,{{"path","/"}});assert(server.code==503);
- std::cout<<"File HTTP: paginated real directory, changed snapshot, partial deletion, locks, namespace aliases, ZIP length and oversized selection passed\n";
+ std::cout<<"File HTTP: paginated real directory, changed snapshot, partial deletion, locks, namespace aliases, individual download and retired ZIP route passed\n";
 }
 '''
-        (work/'fixture.cpp').write_text(fixture,encoding='utf-8');binary=work/'runtime.exe';archive=work/'selected.zip'
+        (work/'fixture.cpp').write_text(fixture,encoding='utf-8');binary=work/'runtime.exe'
         subprocess.run([args.compiler,'-std=c++17','-DARDUINOJSON_ENABLE_ARDUINO_STRING=1',
                         '-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0','-DARDUINOJSON_ENABLE_PROGMEM=0',
                         '-I',str(work),'-I',str(root/'test/web-host'),'-I',str(root/'src'),'-I',str(json_include(root)),
                         str(work/'Routes_Files.cpp'),str(work/'WebRequestBody.cpp'),str(work/'JsonHttpResponse.cpp'),str(work/'helpers.cpp'),str(work/'fixture.cpp'),'-o',str(binary)],check=True)
-        subprocess.run([str(binary),str(card),str(archive)],check=True)
-        with zipfile.ZipFile(archive) as stream:
-            assert stream.namelist()==['file-01.bdq','file-02.bdq']
-            assert stream.read('file-02.bdq')==b'BDQ\x00\xff\x02'
-            assert stream.testzip() is None
+        subprocess.run([str(binary),str(card)],check=True)
+
 
 
 if __name__=='__main__':main()

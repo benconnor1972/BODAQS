@@ -18,12 +18,12 @@ export class ApiClient {
       const text=await response.text();
       let body;
       try {body=text?JSON.parse(text):{};}
-      catch {if(response.ok)throw new ApiError('Incomplete response; inspect the logger before retrying.',{status:response.status,uncertain:mutation});body={message:text};}
+      catch {if(response.ok)throw new ApiError('Incomplete response; reload the page and check the result before retrying.',{status:response.status,uncertain:mutation});body={message:text};}
       if(!response.ok)throw new ApiError(body.message||body.error||`Request failed (${response.status})`,{status:response.status,data:body,uncertain:mutation && body.outcome_unknown===true});
       return body;
     } catch(error) {
       if(error instanceof ApiError)throw error;
-      throw new ApiError(mutation?'Connection lost. The operation may have completed; inspect before retrying.':'Logger unavailable. Displayed information may be stale.',{uncertain:mutation});
+      throw new ApiError(mutation?'Connection lost. The operation may have completed; reload the page and check the result before retrying.':'Logger unavailable. Displayed information may be stale.',{uncertain:mutation});
     } finally {clearTimeout(timeout);}
   }
   read(path) {return this.request(path);}

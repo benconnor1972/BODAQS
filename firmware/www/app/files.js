@@ -1,8 +1,8 @@
-import {element,button,field,read,section,details,form} from './dom.js';
+import {element,button,read,details,form} from './dom.js';
 
 export async function files(ctx,path='/') {
   if(!ctx.selection.move(path,globalThis.confirm)) {ctx.navigate(`files?path=${encodeURIComponent(ctx.selection.directory)}`);return {};}
-  let listing,offset=0,revision;
+  let listing,offset=0,revision,pageSelection;
   const page=ctx.mount('Files');
   page.append(element('p',path));
   const mode=element('p'),transfer=element('p'),sessionSummary=element('p'),modeActions=element('div',null,{class:'actions'});
@@ -27,11 +27,16 @@ export async function files(ctx,path='/') {
   const tableHost=element('div',null,{class:'table-scroll'});page.append(tableHost);
   const paging=element('div',null,{class:'actions'});page.append(paging);
   const selected=()=>ctx.selection.paths;
-  const refreshSelection=()=>selectionStatus.textContent=`${selected().length}/40 files selected`;
-  actions.append(button('Select page',()=>{
-    try {for(const entry of listing.entries)if(!entry.directory&&!entry.protected)ctx.selection.set(entry.path,true);renderTable();}
-    catch(error){ctx.error(error);renderTable();}
-  }),button('Clear selection',()=>{ctx.selection.selected.clear();renderTable();}),selectionStatus);
+  const selectable=()=>listing.entries.filter(entry=>!entry.directory&&!entry.protected);
+  const refreshSelection=()=>{
+    selectionStatus.textContent=`${selected().length}/40 files selected`;
+    const entries=selectable();
+    const wholePage=entries.length>0 && entries.every(entry=>ctx.selection.selected.has(entry.path));
+    pageSelection.checked=selected().length>0;
+    pageSelection.indeterminate=pageSelection.checked && !wholePage;
+    pageSelection.disabled=!entries.length && !selected().length;
+  };
+  actions.append(selectionStatus);
   actions.append(button('Download selected',async()=>{
     for(const path of selected()) {
       const link=element('a',null,{href:`/download?path=${encodeURIComponent(path)}`,download:path.split('/').pop()});
@@ -39,21 +44,13 @@ export async function files(ctx,path='/') {
     }
     ctx.message('Selected downloads requested. Check browser download status.');
   }));
-  const zipFrame=element('iframe',null,{name:'zip-download',hidden:''});page.append(zipFrame);
-  actions.append(button('Download ZIP',()=>{
-    if(!selected().length){ctx.message('Select files first.');return;}
-    const download=element('form',null,{method:'POST',action:'/download_zip',target:'zip-download'});
-    download.append(element('input',null,{type:'hidden',name:'dir',value:path}));
-    for(const selectedPath of selected())download.append(element('input',null,{type:'hidden',name:'path',value:selectedPath}));
-    page.append(download);download.submit();download.remove();ctx.message('ZIP download requested. Check browser download status.');
-  }));
   actions.append(button('Delete selected',()=>{
     if(!selected().length || !confirm(`Delete ${selected().length} selected files?`))return;
     ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'delete',directory:path,revision,paths:selected()},null,'POST'),async result=>{
       for(const item of result.results)if(item.ok)ctx.selection.set(item.path,false);
       details(page,'Delete results',result);await load(0);
     });
-  },'danger'));
+  }));
   const uploadForm=form(page,async()=>{
     if(replace.checked && !confirm("Replace existing files with the selected uploads?"))return;
     for(const file of upload.files) {
@@ -63,19 +60,32 @@ export async function files(ctx,path='/') {
     }
     await load(0);
   });
-  const uploads=section(uploadForm,'Upload files');
-  const upload=field(uploads,'Files','',{type:'file'});upload.multiple=true;
-  const replace=field(uploads,'Replace existing files',false,{type:'checkbox',help:'Explicit confirmation is required. Interrupted replacements may leave a recovery backup beside the target.'});
+  uploadForm.className='inline-form';
   uploadForm.append(element('button','Upload',{type:'submit'}));
+  const filesLabel=element('label','Files'),upload=element('input',null,{type:'file',multiple:''});filesLabel.append(upload);uploadForm.append(filesLabel);
+  const replaceLabel=element('label'),replace=element('input',null,{type:'checkbox'});
+  replaceLabel.append(replace,document.createTextNode('Replace existing files'));uploadForm.append(replaceLabel);
   const folderForm=form(page,()=>{
     const name=read(folderName).trim();
     if(!name || name.includes('/') || name.includes('\\')){ctx.message('Enter one folder name.',true);return;}
     ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'mkdir',path:`${path==='/'?'':path}/${name}`},null,'POST'),()=>load(0));
   });
-  const folder=section(folderForm,'New folder'),folderName=field(folder,'Folder name','');folderForm.append(element('button','Create folder',{type:'submit'}));
+  folderForm.className='inline-form';folderForm.append(element('button','Create folder',{type:'submit'}));
+  const folderLabel=element('label','Folder name'),folderName=element('input',null,{type:'text'});folderLabel.append(folderName);folderForm.append(folderLabel);
   function renderTable() {
     const table=element('table'),header=element('tr');
-    for(const title of ['Select','Name','Size','Actions'])header.append(element('th',title));
+    const selectHeader=element('th');pageSelection=element('input',null,{type:'checkbox','aria-label':'Select page or clear selection',title:'Select this page / clear all selection'});
+    pageSelection.addEventListener('change',event=>{
+      try {
+        if(event.currentTarget.checked) {
+          const added=selectable().filter(entry=>!ctx.selection.selected.has(entry.path));
+          if(selected().length+added.length>40)throw new Error('Select at most 40 files. Clear selection before selecting another full page.');
+          for(const entry of added)ctx.selection.set(entry.path,true);
+        } else ctx.selection.selected.clear();
+      } catch(error){ctx.error(error);}finally{renderTable();}
+    });
+    selectHeader.append(pageSelection);header.append(selectHeader);
+    for(const title of ['Name','Size','Actions'])header.append(element('th',title));
     const heading=element('thead'),body=element('tbody');heading.append(header);table.append(heading,body);
     for(const entry of listing.entries) {
       const row=element('tr'),choose=element('td');
@@ -84,14 +94,14 @@ export async function files(ctx,path='/') {
         input.addEventListener('change',()=>{try{ctx.selection.set(entry.path,input.checked);}catch(error){input.checked=false;ctx.error(error);}refreshSelection();});choose.append(input);
       }
       const name=element('td');
-      if(entry.directory)name.append(element('a',`${entry.name}/`,{href:`#files?path=${encodeURIComponent(entry.path)}`}));
+      if(entry.directory)name.append(element('span','📁 ',{'aria-hidden':'true'}),element('a',`${entry.name}/`,{href:`#files?path=${encodeURIComponent(entry.path)}`}));
       else name.textContent=entry.name;
       const operations=element('td');
-      if(entry.protected)operations.append(element('span','Managed through recovery',{class:'muted'}));
+      if(entry.protected)operations.append(element('a','Manage web UI assets',{href:'/recovery'}));
       else if(entry.directory)operations.append(button('Remove empty folder',()=>{
         if(confirm(`Remove empty folder ${entry.name}?`))ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'rmdir',path:entry.path},null,'POST'),()=>load(0));
-      },'danger'));
-      else operations.append(element('a','Download',{href:`/download?path=${encodeURIComponent(entry.path)}`,download:entry.name}));
+      }));
+      else operations.append(element('a','Download',{href:`/download?path=${encodeURIComponent(entry.path)}`,download:entry.name,class:'button-link'}));
       row.append(choose,name,element('td',entry.directory?'—':`${entry.size.toLocaleString()} B`),operations);body.append(row);
     }
     tableHost.replaceChildren(table);refreshSelection();
@@ -110,5 +120,5 @@ export async function files(ctx,path='/') {
     if(summary.sessions)sessionSummary.textContent=`Sessions: ${summary.sessions.complete} importable, ${summary.sessions.incomplete} incomplete, ${summary.sessions.archives_preparing} archives being prepared.`;
   } catch(problem){ctx.error(problem);}
   let storageAvailable=ctx.state.storage_local;
-  return {inspect:()=>ctx.api.read(`/api/ui/files?path=${encodeURIComponent(path)}&offset=0`),onState:state=>{updateMode(state);if(state.storage_local && storageAvailable===false)load(0).catch(ctx.error);storageAvailable=state.storage_local;}};
+  return {onState:state=>{updateMode(state);if(state.storage_local && storageAvailable===false)load(0).catch(ctx.error);storageAvailable=state.storage_local;}};
 }

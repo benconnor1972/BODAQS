@@ -41,6 +41,21 @@ the original SD-UI firmware does not supply them. Rebuild this package with
 activate the new version through recovery. No sensor configuration migration
 is required.
 
+### UI simplification (0.1.2)
+
+Bundle `0.1.2-7a6b795e97` removes the general state-inspection workflow and
+recording-format selector, renames the assets link/page to **Web UI assets**,
+and simplifies the Files page. Upload and folder creation use compact inline
+forms; directory names have folder icons; ordinary file actions use buttons.
+The protected `www` directory links to **Manage web UI assets**.
+
+The firmware no longer registers `POST /download_zip` or contains its selected-file
+ZIP generator. Update firmware as well as assets to retire that endpoint.
+Individual and selected individual downloads remain available. This removes
+on-demand selected-file ZIP downloads; it does not change recording/import
+formats or the separate handling of existing archived session files.
+The `/recovery` URL remains valid under its new page title.
+
 ## Recovery and interrupted installation
 
 `/recovery` is embedded and works without JavaScript or an executable bundle.
@@ -85,10 +100,12 @@ Remote orientation supports capture, inspection, cancellation and clearing;
 local BMI270 orientation uses the existing live-sensor capture operation.
 
 File lists return at most 40 entries at once. Selection persists across pages in
-one directory, with a visible 40-file cap and **Select page** action. A directory
-change warns before clearing selection. Deletes report each file's result.
-ZIP downloads retain store-only streaming and are preflighted for existence,
-selection count and total response length. No whole directory or ZIP is buffered.
+one directory, with a visible 40-file cap. The header checkbox selects the
+current page; unchecking it clears selection across all pages. Its mixed state
+indicates a partial selection, including selections on other pages. Selecting a
+page that would exceed the cap is rejected without changing selection.
+A directory change warns before clearing selection. Deletes report each file's
+result. Download selected requests individual files; the ZIP option is removed.
 File API paths are bounded to 240 bytes and reject traversal and FAT aliases.
 
 Uploads stage a file beside its destination. Existing files are retained unless
@@ -98,8 +115,10 @@ or a `.upload-part` for inspection. Do not delete a backup until the destination
 has been checked. General file replacement does not claim the stronger bundle
 activation recovery model.
 
-After a lost mutation response, the UI does not replay the operation. Inspect
-current state, compare it with unsaved edits, then explicitly decide what to do.
+After a lost mutation response, the UI does not replay the operation. Reload the
+page and check the result before making another change. Configuration conflicts
+and saved-but-failed operations also require a reload. The former state inspector
+and its raw comparison workflow are removed.
 Reconnection checks API compatibility and preserves forms in the open tab.
 Background state polling does not reset Wi-Fi or logger idle timers.
 Unsaved edits are not persisted across closing or refreshing the browser.
@@ -152,7 +171,7 @@ bodies are limited to 8192 bytes, or 16384 for file batches, before full-body
 allocation. Browser handlers parse that bounded buffer in place, and JSON
 responses serialize through a 1024-byte output buffer with known Content-Length.
 If response allocation fails after a mutation, an explicit uncertain-outcome
-marker requires inspection before another attempt. Sensor targets are in the body because the SDK raw parser does not
+marker requires a page reload and result check before another attempt. Sensor targets are in the body because the SDK raw parser does not
 populate query arguments. General legacy machine routes still use the SDK's
 existing parsing behaviour.
 

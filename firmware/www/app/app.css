@@ -142,7 +142,7 @@ small {
 
 /* ── Buttons ── */
 
-button {
+button, .button-link {
   padding: var(--space-sm) var(--space-md);
   border: 1px solid var(--dim-grey);
   border-radius: 6px;
@@ -152,7 +152,7 @@ button {
   cursor: pointer;
 }
 
-button:hover {
+button:hover, .button-link:hover {
   background: var(--powder-blue);
   color: var(--shadow-grey);
 }
@@ -162,6 +162,11 @@ button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
 }
+
+.button-link { display: inline-block; text-decoration: none; font-family: inherit; }
+.inline-form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-md); margin: var(--space-lg) 0; }
+.inline-form label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); min-width: 0; }
+.inline-form input { max-width: 100%; box-sizing: border-box; }
 
 /* ── Alerts (success / error / warning) ── */
 

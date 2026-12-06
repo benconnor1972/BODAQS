@@ -249,7 +249,7 @@ void recovery(WebServer& server, const String& message = String()) {
   server.sendHeader("Cache-Control", "no-store");
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html", "");
-  server.sendContent(F("<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>Logger UI recovery</title><h1>Logger UI recovery</h1><p><a href='/'>Open normal UI</a></p>"));
+  server.sendContent(F("<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>Web UI assets</title><h1>Web UI assets</h1><p><a href='/'>Open normal UI</a></p>"));
   if (message.length()) server.sendContent("<p>" + escape(message) + "</p>");
   if (!available()) {
     server.sendContent(F("<p>SD unavailable. Insert a card and return ownership to the logger, then refresh.</p>"));

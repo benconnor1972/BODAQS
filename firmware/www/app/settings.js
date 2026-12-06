@@ -12,7 +12,6 @@ export async function settings(ctx) {
   const add=(parent,key,label,options={})=>controls[key]=field(parent,label,config[key],{name:key,...options});
   add(general,'logger_name','Logger name');
   add(general,'sample_rate_hz','Sample rate (Hz)',{choices:ctx.state.sample_rates});
-  add(general,'log_format','Recording format',{choices:ctx.state.log_formats});
   add(general,'recording_best_effort','Allow best-effort recording membership',{type:'checkbox',help:'Strict membership is the default. Best effort permits explicit exclusions.'});
   add(general,'timestamp_mode','Timestamp format',{choices:['human','fast']});
   add(general,'omit_metadata','Omit metadata',{type:'checkbox'});
@@ -67,5 +66,5 @@ export async function settings(ctx) {
       status.textContent='Settings saved. Startup capture takes effect on the next boot; network changes may require reconnecting or restarting Wi-Fi.';
     });
   }
-  return {inspect:()=>ctx.api.read('/api/v1/config'),revision:()=>revision};
+  return {revision:()=>revision};
 }
