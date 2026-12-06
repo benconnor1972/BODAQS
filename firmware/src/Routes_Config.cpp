@@ -503,12 +503,12 @@ static void emitParamRow_(ChunkedHtmlResponse& html,
 static String sensorInputLabel_(const SensorSpec& spec) {
   const auto assignment = sensorAssignment(spec, board::gBoard);
   if (assignment.provider.kind == SensorProviderKind::CanNode) {
-    String label = String(F("CAN")) + String((int)assignment.provider.index) + F(" ");
-    if (assignment.kind == SensorAssignment::Kind::NodeImu) return label + F("IMU");
+    String label = String(F("CAN node ")) + String((int)assignment.provider.index) + F(" / ");
+    if (assignment.kind == SensorAssignment::Kind::NodeImu) return label + F("On-node IMU");
     if (assignment.kind == SensorAssignment::Kind::NodeAnalog)
-      return label + F("AIN") + String((int)assignment.input);
+      return label + F("Analogue input ") + String((int)assignment.input);
     if (assignment.kind == SensorAssignment::Kind::NodeI2C)
-      return label + F("I2C") + String((int)assignment.input);
+      return label + F("External I2C port ") + String((int)assignment.input);
     return label + F("Unassigned");
   }
   if (assignment.kind == SensorAssignment::Kind::I2C) {
@@ -1438,14 +1438,14 @@ void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv) {
         html += F("</td><td>");
         if (sp.type == SensorType::BMI270ImuI2C) html += F("native streams");
         else html += (mode == OutputMode::RAW) ? F("RAW") : F("LINEAR");
-        html += F("</td><td><a href='/config/sensor?id=");
+        html += F("</td><td><a class='sensor-list-action' href='/config/sensor?id=");
         html += String((int)i);
         html += F("'>Edit</a> <form method='POST' action='/config/sensors' style='display:inline'>");
         html += F("<input type='hidden' name='expected_sensor_name' value='");
         html += htmlEscape(String(sp.name));
         html += F("'><input type='hidden' name='sensor_muted' value='");
         html += sp.mutedDefault ? F("false") : F("true");
-        html += F("'><button type='submit' name='mute_sensor_idx' value='");
+        html += F("'><button class='sensor-list-action' type='submit' name='mute_sensor_idx' value='");
         html += String((int)i);
         html += F("'"); html += dis; html += F(">");
         html += sp.mutedDefault ? F("Unmute") : F("Mute");
@@ -1453,7 +1453,7 @@ void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv) {
         html += F(" onsubmit=\"return confirm('Delete this sensor and its saved configuration?');\">");
         html += F("<input type='hidden' name='expected_sensor_name' value='");
         html += htmlEscape(String(sp.name));
-        html += F("'><button type='submit' name='delete_sensor_idx' value='");
+        html += F("'><button class='sensor-list-action' type='submit' name='delete_sensor_idx' value='");
         html += String((int)i);
         html += F("'"); html += dis; html += F(">Delete</button></form></td></tr>");
       }
