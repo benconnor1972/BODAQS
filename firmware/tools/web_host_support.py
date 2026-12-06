@@ -14,7 +14,7 @@ public:
     updated=updated[:-1]+'return buf_ != nullptr;\n    }'
     source=source.replace(reserve,updated)
     source=source.replace('    String(unsigned int value)', '    String(unsigned long value) : String(static_cast<unsigned long long>(value)) {}\n    String(unsigned int value)')
-    source += '\n#include <time.h>\ninline tm* localtime_r(const time_t* value,tm* result) {return localtime_s(result,value)==0?result:nullptr;}\n'
+    source += '\n#include <time.h>\n#ifdef _WIN32\ninline tm* localtime_r(const time_t* value,tm* result) {return localtime_s(result,value)==0?result:nullptr;}\n#endif\n'
     (folder/'Arduino.h').write_text(source,encoding='utf-8')
 
 

@@ -23,6 +23,7 @@ def main():
     fixture = fixture.replace("return recording || starting || SensorConfigEdit::applicationPending();", "return ImuInstallation::captureBusy.load() || recording || starting || SensorConfigEdit::applicationPending();")
     for marker, name in (("// PRODUCTION_CONFIG", "ConfigManager.cpp"), ("// PRODUCTION_EDIT", "SensorConfigEdit.cpp")):
         fixture = fixture.replace(marker, strip_includes((root / "src" / name).read_text(encoding="utf-8")))
+    fixture += strip_includes((root / "src/WebRevision.cpp").read_text(encoding="utf-8")) + "\n"
     harness = (root / "test/can_imu_capture_runtime_fixture.cpp").read_text(encoding="utf-8")
     production = strip_includes((root / "src/CanImuCapture.cpp").read_text(encoding="utf-8")).replace("millis()", "captureMillis()")
     fixture += harness.replace("// PRODUCTION_CAPTURE\n", production + "\n").replace("// PRODUCTION_CAPTURE_ROUTES", strip_includes((root/"src/CanImuCaptureRoutes.cpp").read_text(encoding="utf-8")))

@@ -36,6 +36,7 @@ def main():
         "static void handleSensorGet_(", "static void seedSensorDefaults_(",
         "static bool commitSensorEdit_(", "static bool applySensorJson_(", "static void handleSensorPut_(",
         "static void handleSensorPost_(", "static void handleSensorDelete_(",
+        "static const char* paramTypeName_(", "static void handleSensorTypes_(",
         "static void addLoggerIdentity_(", "static void addConfigGlobalsJson_(", "static void handleConfigGet_(",
         "static bool validateBrowserGlobals_(", "static void handleConfigPut_(")))
     fixture = fixture.replace("// PRODUCTION_READ_BODY", definition(routes, "static bool readJsonBody_("))

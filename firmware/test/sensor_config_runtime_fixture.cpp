@@ -40,7 +40,15 @@ const ParamDef defs[] = {
 const ParamDef* params(size_t& n) { n = 3; return defs; }
 const SensorTypeInfo info = {SensorType::AnalogPot, "analog_pot", "Analog", params, nullptr};
 const SensorTypeInfo lsm = {SensorType::LSM6DSO32XImu, "lsm6dso32x_imu", "LSM", Lsm6dso32xConfig::paramDefs, nullptr};
-const SensorTypeInfo bmi = {SensorType::BMI270ImuI2C, "bmi270_imu_i2c", "BMI", params, nullptr};
+const ParamDef bmiDefs[]={
+  {"pin",ParamType::Int,"1","0","255",nullptr,nullptr},
+  {"mode",ParamType::Enum,"a",nullptr,nullptr,"a,b",nullptr},
+  {"optional_count",ParamType::Int,"",nullptr,nullptr,nullptr,nullptr},
+  {"orient_plane",ParamType::String,"xz",nullptr,nullptr,nullptr,nullptr,true},
+  {"orient_normal_sign",ParamType::Int,"1","-1","1",nullptr,nullptr,true},
+  {"orient_valid",ParamType::Bool,"false",nullptr,nullptr,nullptr,nullptr,true}};
+const ParamDef* bmiParams(size_t& count){count=sizeof(bmiDefs)/sizeof(bmiDefs[0]);return bmiDefs;}
+const SensorTypeInfo bmi = {SensorType::BMI270ImuI2C, "bmi270_imu_i2c", "BMI", bmiParams, nullptr};
 const SensorTypeInfo* lookup(SensorType t) { return t == SensorType::LSM6DSO32XImu ? &lsm : t == SensorType::BMI270ImuI2C ? &bmi : t == SensorType::AnalogPot ? &info : nullptr; }
 const char* typeKey(SensorType t) { return t == SensorType::LSM6DSO32XImu ? "lsm6dso32x_imu" : t == SensorType::BMI270ImuI2C ? "bmi270_imu_i2c" : "analog_pot"; }
 const char* typeLabel(SensorType) { return "Analog"; }
@@ -101,6 +109,8 @@ void addEnvelope_(JsonDocument& doc, const char* schema) { doc["schema"] = schem
 namespace WebRequestBody {
 String body(WebServer& server) {return server.arg("plain");}
 bool buffered=false;
+String bodyStorage;
+char* buffer(WebServer& server){bodyStorage=server.arg("plain");return bodyStorage.length()?&bodyStorage[0]:nullptr;}
 bool isCurrent(WebServer&) {return buffered;}
 String sensorId(WebServer& server) {return server.arg("id");}
 }
@@ -525,5 +535,18 @@ int main() {
   saveOk=false;mockSetArg("plain",R"({"logger_name":"Not saved"})");handleConfigPut_(srv);saveOk=true;
   assert(mockLastStatus==500 && disk==savedGlobals);
   WebRequestBody::buffered=false;
+  ConfigManager::begin("loggercfg");assert(ConfigManager::appendSensor(SensorType::BMI270ImuI2C,"native"));
+  SensorSpec native;assert(ConfigManager::getSensorSpec(0,native));native.params.setBool("orient_valid",true);assert(ConfigManager::save(ConfigManager::get()));
+  mockReset();mockSetArg("type","bmi270_imu_i2c");handleSensorTypes_(srv);
+  JsonDocument schema;assert(!deserializeJson(schema,mockLastBody.c_str()));bool planeFound=false,normalFound=false;
+  for(JsonObject param:schema["sensor_types"][0]["params"].as<JsonArray>()) {
+    if(param["key"]=="orient_plane"){assert(param["choices"]=="xy,yz,xz");planeFound=true;}
+    if(param["key"]=="orient_normal_sign"){assert(param["choices"]=="1,-1");normalFound=true;}
+    assert(param["key"]!="orient_valid");
+  }
+  assert(planeFound && normalFound);
+  mockReset();mockSetArg("id","0");mockSetArg("plain",R"({"params":{"orient_plane":"xy","orient_normal_sign":-1}})");handleSensorPut_(srv);assert(mockLastStatus==200);
+  assert(ConfigManager::getSensorSpec(0,native));bool orientationValid=true;native.params.getBool("orient_valid",orientationValid);assert(!orientationValid);
+  const String validMount=disk;mockSetArg("plain",R"({"params":{"orient_normal_sign":0}})");handleSensorPut_(srv);assert(mockLastStatus==400 && disk==validMount);
   puts("sensor API: persistence, rollback, locks, desired/effective state, queued browser application and stale snapshots passed");
 }

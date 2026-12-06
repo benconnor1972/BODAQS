@@ -85,6 +85,7 @@ activation recovery model.
 After a lost mutation response, the UI does not replay the operation. Inspect
 current state, compare it with unsaved edits, then explicitly decide what to do.
 Reconnection checks API compatibility and preserves forms in the open tab.
+Background state polling does not reset Wi-Fi or logger idle timers.
 Unsaved edits are not persisted across closing or refreshing the browser.
 
 ## Browser/API development
@@ -132,7 +133,10 @@ snapshot. The logger fingerprints the complete desired configuration, including
 sensor parameters, mute state and calibration, so local and machine-client edits
 also invalidate stale forms. Existing clients may omit this header. JSON browser
 bodies are limited to 8192 bytes, or 16384 for file batches, before full-body
-allocation. Sensor targets are in the body because the SDK raw parser does not
+allocation. Browser handlers parse that bounded buffer in place, and JSON
+responses serialize through a 1024-byte output buffer with known Content-Length.
+If response allocation fails after a mutation, an explicit uncertain-outcome
+marker requires inspection before another attempt. Sensor targets are in the body because the SDK raw parser does not
 populate query arguments. General legacy machine routes still use the SDK's
 existing parsing behaviour.
 

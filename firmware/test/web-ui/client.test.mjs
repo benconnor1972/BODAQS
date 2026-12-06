@@ -20,6 +20,11 @@ test('lost mutation response is uncertain and is never replayed', async () => {
   assert.equal(calls,1);
 });
 
+test('a committed operation with an unavailable response requires inspection',async()=>{
+  const api=new ApiClient(async()=>new Response(JSON.stringify({error:'response_unavailable',outcome_unknown:true}),{status:503}));
+  await assert.rejects(api.write('/api/ui/config',{logger_name:'Saved'},'revision'),error=>error.uncertain===true);
+});
+
 test('bounded sensor writes carry the target in the JSON body',async()=>{
   let call;
   const api=new ApiClient(async(path,options)=>{call={path,options};return new Response('{}');});

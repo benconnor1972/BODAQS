@@ -19,7 +19,7 @@ export class ApiClient {
       let body;
       try {body=text?JSON.parse(text):{};}
       catch {if(response.ok)throw new ApiError('Incomplete response; inspect the logger before retrying.',{status:response.status,uncertain:mutation});body={message:text};}
-      if(!response.ok)throw new ApiError(body.message||body.error||`Request failed (${response.status})`,{status:response.status,data:body});
+      if(!response.ok)throw new ApiError(body.message||body.error||`Request failed (${response.status})`,{status:response.status,data:body,uncertain:mutation && body.outcome_unknown===true});
       return body;
     } catch(error) {
       if(error instanceof ApiError)throw error;

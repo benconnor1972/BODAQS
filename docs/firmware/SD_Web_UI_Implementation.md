@@ -30,3 +30,7 @@ User approved tickets and implementation on 2026-12-06. The user corrected track
 - [#247: Recover browser workflows after disconnects and conflicts](https://github.com/benconnor1972/BODAQS/issues/247)
 - [#248: Retire legacy rendering and deliver the complete web release](https://github.com/benconnor1972/BODAQS/issues/248)
 - [#249: Qualify web release resource use and recovery](https://github.com/benconnor1972/BODAQS/issues/249)
+
+## Delivery status
+
+Implementation for #243-#248 is on the isolated feature branch, with the accepted recovery, compatibility and memory boundaries. Issues remain open; no issue state changes were authorized. #249 retains physical qualification gates. See [verification](SD_Web_UI_Verification.md) and [operations](SD_Web_UI_Operations.md).

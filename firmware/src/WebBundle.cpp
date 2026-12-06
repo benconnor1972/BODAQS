@@ -267,7 +267,7 @@ void recovery(WebServer& server, const String& message = String()) {
         if (!isDir || !identifier(id)) continue;
         server.sendContent("<form method='post' action='/recovery/action'><input type='hidden' name='bundle' value='" + escape(id) + "'><input type='hidden' name='category' value='" + category + "'><p>" + category + ": " + escape(id));
         if (String(category) == "bundles") server.sendContent(F(" <button name='action' value='activate'>Validate and activate</button>"));
-        if (id != current.id) server.sendContent(F(" <button name='action' value='remove'>Remove inactive bundle</button>"));
+        if (!id.equalsIgnoreCase(current.id)) server.sendContent(F(" <button name='action' value='remove'>Remove inactive bundle</button>"));
         server.sendContent(F("</p></form>"));
       }
       dir.close();
@@ -313,11 +313,6 @@ public:
 };
 }
 
-bool protectedPath(const String& path) {
-  String canonical = path;
-  canonical.toLowerCase();
-  return canonical == "/www" || canonical.startsWith("/www/");
-}
 
 void serveShell(WebServer& server) {
   activity();
@@ -341,7 +336,7 @@ void registerRoutes(WebServer& server) {
     if (!identifier(id) || (category != "bundles" && category != "staging")) { server.send(400); return; }
     bool ok = false;
     if (action == "activate" && category == "bundles") ok = activate(id);
-    else if (action == "remove" && id != selection().id) ok = removeTree(String(root) + "/" + category + "/" + id);
+    else if (action == "remove" && !id.equalsIgnoreCase(selection().id)) ok = removeTree(String(root) + "/" + category + "/" + id);
     recovery(server, ok ? "Completed." : "Rejected or failed. Active bundle was not changed.");
   });
   server.on("/recovery/install", HTTP_POST, [&server]() {

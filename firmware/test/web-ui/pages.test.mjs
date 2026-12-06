@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {settings} from '../../www/app/settings.js';
-import {sensors} from '../../www/app/sensors.js';
+import {sensors,sensor} from '../../www/app/sensors.js';
 import {files} from '../../www/app/files.js';
 import {Selection} from '../../www/app/client.js';
 const require=createRequire(new URL('../../www/package.json',import.meta.url));
@@ -78,5 +78,32 @@ test('file selection survives paging and bundle rows have no mutation action',as
   await new Promise(resolve=>setImmediate(resolve));
   checkbox=document.querySelector('table input');checkbox.checked=true;checkbox.dispatchEvent(new dom.window.Event('change'));
   assert.deepEqual(ctx.selection.paths,['/first.bdq','/last.bdq']);
+  dom.window.close();
+});
+
+test('upload recovery controls remain available while USB owns the card',async()=>{
+  const writes=[];
+  const api={read:async()=>({}),write:async(...args)=>{writes.push(args);return {};}};
+  const {ctx,dom}=context(api,{storage_local:false,upload_mode:true,upload_exit_pending:true,usb_state:'error'});
+  ctx.refreshState=async()=>{};
+  await files(ctx,'/');
+  const controls=[...document.querySelectorAll('button')];
+  controls.find(item=>item.textContent==='Cancel exit').click();
+  await new Promise(resolve=>setImmediate(resolve));
+  controls.find(item=>item.textContent==='Retry storage').click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(writes.map(args=>args[0]),['/api/v1/upload-mode/cancel-exit','/api/v1/upload-mode/retry-storage']);
+  dom.window.close();
+});
+
+test('local BMI270 mounting fields are rendered from firmware metadata',async()=>{
+  const api={read:async path=>path.includes('sensor-types')?{sensor_types:[{params:[
+    {key:'orient_plane',type:'enum',choices:'xy,yz,xz',default:'xz'},
+    {key:'orient_normal_sign',type:'enum',choices:'1,-1',default:'1'}]}]}:
+    {configuration_revision:'mounting',sensor:{index:0,name:'Frame',type:'bmi270_imu_i2c',provider:'local',params:{orient_plane:'xy',orient_normal_sign:-1}}}};
+  const {ctx,dom}=context(api,{sensor_types:[{type:'bmi270_imu_i2c',label:'BMI270'}]});
+  await sensor(ctx,0);
+  assert.equal(document.querySelector('[name=orient_plane]').value,'xy');
+  assert.equal(document.querySelector('[name=orient_normal_sign]').value,'-1');
   dom.window.close();
 });

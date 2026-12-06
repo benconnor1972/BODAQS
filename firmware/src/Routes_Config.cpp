@@ -1,3 +1,4 @@
+#include "JsonHttpResponse.h"
 #include "Routes_Config.h"
 #include "ConfigManager.h"
 #include "CanImuCapture.h"
@@ -14,16 +15,16 @@
 #include "Rates.h"
 #include "Lsm6dso32xConfig.h"
 #include "WebRevision.h"
+#include "UploadSessionScanner.h"
 #include <ArduinoJson.h>
 
 namespace {
 void reply(WebServer& server, int code, JsonDocument& document) {
   document["configuration_revision"] = ConfigManager::revision();
-  String body; serializeJson(document,body);
-  server.sendHeader("Cache-Control","no-store"); server.send(code,"application/json",body);
+  JsonHttpResponse::send(server,code,document);
 }
 void state(WebServer& server) {
-  WiFiManager::noteUserActivity(); PowerManager::noteActivity();
+  // Background browser polling must not keep Wi-Fi or the logger awake.
   JsonDocument document;
   document["schema"]="bodaqs.web.state.v1"; document["api_version"]=1;
   auto capabilities=document["capabilities"].to<JsonArray>();
@@ -32,10 +33,23 @@ void state(WebServer& server) {
   document["logger_name"]=ConfigManager::get().loggerName;
   document["firmware_version"]=FirmwareInfo::version();
   document["ssid"]=wifi.ssid; document["ip"]=wifi.ip;
+  document["wifi_mode"]=ConfigManager::wifiModeKey(wifi.mode);document["hostname"]=wifi.hostname;
   document["logging"]=LoggingManager::configurationLocked();
   document["configuration_mutable"]=ConfigManager::configurationMutable() && !UploadModeManager::isActive();
   document["configuration_blocker"]=ConfigManager::configurationBlocker();
   document["upload_mode"]=UploadModeManager::isActive();
+  document["upload_exit_pending"]=UploadModeManager::exitPending();
+  document["usb_enabled"]=UploadModeManager::usbEnabled();
+  document["usb_state"]=UploadModeManager::usbStateKey();
+  document["usb_transfer_label"]=UploadModeManager::transferLabel();
+  if(server.hasArg("sessions") && StorageFilesystem::ownership().localAvailable()) {
+    UploadSessionScanner::ScanSummary summary{};
+    (void)UploadSessionScanner::scan("/",nullptr,0,&summary);
+    if(summary.storageAvailable && summary.directoryOpened) {
+      auto sessions=document["sessions"].to<JsonObject>();
+      sessions["complete"]=summary.completeCount;sessions["incomplete"]=summary.incompleteCount;sessions["archives_preparing"]=summary.tempArchiveCount;
+    }
+  }
   document["storage_local"]=StorageFilesystem::ownership().localAvailable() && StorageFilesystem::card().cardType()!=CARD_NONE;
   document["sensor_count"]=ConfigManager::sensorCount();
   document["application_pending"]=SensorConfigEdit::applicationPending();

@@ -41,7 +41,7 @@ inline bool sendSdFile(WebServer& server,const String& path,const String& type,c
         start=html.index('String normDir(');end=html.rindex('}')
         helpers+='\n'+html[start:end]
         (work/'helpers.cpp').write_text('#include "HtmlUtil.h"\nnamespace HtmlUtil {\n'+helpers+'\n}',encoding='utf-8')
-        for name in ('Routes_Files.cpp','WebRequestBody.cpp'):(work/name).write_text((root/'src'/name).read_text(encoding='utf-8'),encoding='utf-8')
+        for name in ('Routes_Files.cpp','WebRequestBody.cpp','JsonHttpResponse.cpp'):(work/name).write_text((root/'src'/name).read_text(encoding='utf-8'),encoding='utf-8')
         fixture=r'''
 #include "Routes_Files.h"
 #include "StorageFilesystem.h"
@@ -72,6 +72,17 @@ int main(int,char** argv) {
  mutate(server,"{\"action\":\"mkdir\",\"path\":\"/www./alias\"}");assert(server.code==400);
  WebTest::locked=true;mutate(server,"{\"action\":\"mkdir\",\"path\":\"/locked\"}");assert(server.code==423);WebTest::locked=false;
  server.request("/api/ui/files",HTTP_GET,{{"path","/../escape"}});assert(server.code==400);
+ std::ofstream(WebTest::root/"file-03.bdq.upload-part")<<"previous recovery data";
+ auto& upload=server.routes.at("/api/ui/files/upload1");
+ server.headers["Content-Type"]="multipart/form-data";server.arguments={{"path","/"},{"replace","1"}};
+ server.incoming.filename="file-03.bdq";server.incoming.status=UPLOAD_FILE_START;upload.upload();upload.request();
+ assert(std::filesystem::exists(WebTest::root/"file-03.bdq.upload-part"));
+ server.headers["Content-Type"]="multipart/form-data";server.arguments={{"path","/"}};
+ server.incoming.filename="blocked.bdq";server.incoming.status=UPLOAD_FILE_START;upload.upload();
+ uint8_t payload[]={1,2,3};server.incoming.status=UPLOAD_FILE_WRITE;server.incoming.buf=payload;server.incoming.currentSize=3;upload.upload();
+ WebTest::locked=true;server.incoming.status=UPLOAD_FILE_END;upload.upload();upload.request();WebTest::locked=false;
+ assert(!std::filesystem::exists(WebTest::root/"blocked.bdq"));
+
  server.argumentList={{"path","/file-01.bdq"},{"path","/file-02.bdq"}};
  server.request("/download_zip",HTTP_POST,{{"dir","/"}});assert(server.code==200 && server.body.length()==server.contentLength);
  std::ofstream zip(argv[2],std::ios::binary);zip.write(server.body.c_str(),server.body.length());zip.close();
@@ -84,7 +95,7 @@ int main(int,char** argv) {
         subprocess.run([args.compiler,'-std=c++17','-DARDUINOJSON_ENABLE_ARDUINO_STRING=1',
                         '-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0','-DARDUINOJSON_ENABLE_PROGMEM=0',
                         '-I',str(work),'-I',str(root/'test/web-host'),'-I',str(root/'src'),'-I',str(json_include(root)),
-                        str(work/'Routes_Files.cpp'),str(work/'WebRequestBody.cpp'),str(work/'helpers.cpp'),str(work/'fixture.cpp'),'-o',str(binary)],check=True)
+                        str(work/'Routes_Files.cpp'),str(work/'WebRequestBody.cpp'),str(work/'JsonHttpResponse.cpp'),str(work/'helpers.cpp'),str(work/'fixture.cpp'),'-o',str(binary)],check=True)
         subprocess.run([str(binary),str(card),str(archive)],check=True)
         with zipfile.ZipFile(archive) as stream:
             assert stream.namelist()==['file-01.bdq','file-02.bdq']

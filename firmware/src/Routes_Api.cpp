@@ -1,3 +1,5 @@
+#include "JsonHttpResponse.h"
+#include "ImuOrientation.h"
 #include "WebRequestBody.h"
 #include "WebRevision.h"
 #include "ButtonManager.h"
@@ -190,17 +192,11 @@ static void noteHttpActivity_() {
   PowerManager::noteActivity();
 }
 
-static String jsonString_(JsonDocument& doc) {
-  String out;
-  serializeJson(doc, out);
-  return out;
-}
-
 static void sendJson_(WebServer& srv, int statusCode, JsonDocument& doc) {
   srv.sendHeader(F("Cache-Control"), F("no-store"));
   doc["configuration_revision"] = ConfigManager::revision();
   srv.sendHeader("X-Config-Revision", doc["configuration_revision"].as<String>());
-  srv.send(statusCode, F("application/json"), jsonString_(doc));
+  JsonHttpResponse::send(srv, statusCode, doc);
 }
 
 static void sendError_(WebServer& srv, int statusCode, const char* error, const char* message) {
@@ -717,20 +713,19 @@ static void handleData_(WebServer& srv) {
 }
 
 static bool readJsonBody_(WebServer& srv, JsonDocument& doc) {
-  const String body = WebRequestBody::body(srv);
-  if (srv.hasHeader("X-Config-Revision") && body.length() > 8192) { sendError_(srv, 413, "body_too_large", "Browser JSON body exceeds 8192 bytes."); return false; }
-  if (!body.length()) {
-    sendError_(srv, 400, "missing_body", "Request body must be JSON.");
-    return false;
+  DeserializationError error;
+  if (WebRequestBody::isCurrent(srv)) {
+    char* buffer = WebRequestBody::buffer(srv);
+    if (!buffer) {sendError_(srv,400,"missing_body","Request body must be JSON.");return false;}
+    error = deserializeJson(doc,buffer); // raw buffer survives until the route returns
+  } else {
+    const String body=srv.arg("plain");
+    if (!body.length()) {sendError_(srv,400,"missing_body","Request body must be JSON.");return false;}
+    error = deserializeJson(doc,body.c_str());
   }
-
-  DeserializationError err = deserializeJson(doc, body.c_str());
-  if (err) {
-    sendError_(srv, 400, "invalid_json", "Request body is not valid JSON.");
-    return false;
+  if (error || (WebRequestBody::isCurrent(srv) && !doc.is<JsonObject>())) {
+    sendError_(srv,400,"invalid_json","Request body must be a valid JSON object.");return false;
   }
-
-  if (WebRequestBody::isCurrent(srv) && !doc.is<JsonObject>()) {sendError_(srv,400,"invalid_json","Expected a JSON object.");return false;}
   return true;
 }
 
@@ -954,7 +949,7 @@ static void addSensorParamsJson_(JsonObject obj, const SensorSpec& sp) {
 
   for (size_t i = 0; defs && i < defCount; ++i) {
     const ParamDef& pd = defs[i];
-    if (!pd.key || !*pd.key || pd.hidden) continue;
+    if (!pd.key || !*pd.key || (pd.hidden && strcmp(pd.key,"orient_plane") && strcmp(pd.key,"orient_normal_sign"))) continue;
     if (strcasecmp(pd.key, "output_id") == 0) continue;
     if (strcasecmp(pd.key, "output_mode") == 0) {
       long mode = 0;
@@ -1370,7 +1365,7 @@ static void handleSensorTypes_(WebServer& srv) {
     const ParamDef* defs = ti->paramDefs(defCount);
     for (size_t i = 0; defs && i < defCount; ++i) {
       const ParamDef& pd = defs[i];
-      if (!pd.key || pd.hidden || strcasecmp(pd.key, "output_id") == 0) continue;
+      if (!pd.key || (pd.hidden && strcmp(pd.key,"orient_plane") && strcmp(pd.key,"orient_normal_sign")) || strcasecmp(pd.key, "output_id") == 0) continue;
       JsonObject p = params.add<JsonObject>();
       p["key"] = pd.key;
       p["type"] = paramTypeName_(pd.type);
@@ -1379,6 +1374,8 @@ static void handleSensorTypes_(WebServer& srv) {
       if (pd.help) p["help"] = pd.help;
       if (pd.minv) p["min"] = pd.minv;
       if (pd.maxv) p["max"] = pd.maxv;
+      if (!strcmp(pd.key,"orient_plane")) {p["type"]="enum";p["choices"]="xy,yz,xz";p["help"]="Sensor-native mounting plane; changing it invalidates the accepted installation capture.";}
+      if (!strcmp(pd.key,"orient_normal_sign")) {p["type"]="enum";p["choices"]="1,-1";p["help"]="Choose whether the plane's positive or negative normal points toward bicycle left.";}
     }
   }
   sendJson_(srv, 200, doc);
@@ -1509,9 +1506,24 @@ static bool applySensorJson_(WebServer& srv, JsonDocument& req, SensorSpec& sp) 
     }
   }
   JsonObjectConst params = req["params"].as<JsonObjectConst>();
+  const bool mounting = sp.type==SensorType::BMI270ImuI2C || sp.type==SensorType::LSM6DSO32XImu;
+  if (mounting && (!params["orient_plane"].isNull() || !params["orient_normal_sign"].isNull())) {
+    String oldPlane="xz";sp.params.get("orient_plane",oldPlane);long oldSign=1;sp.params.getInt("orient_normal_sign",oldSign);
+    const String selectedPlane=params["orient_plane"].isNull()?oldPlane:params["orient_plane"].as<String>();
+    const String selectedSign=params["orient_normal_sign"].isNull()?String(oldSign):
+        (params["orient_normal_sign"].is<int>()?String(params["orient_normal_sign"].as<int>()):params["orient_normal_sign"].as<String>());
+    ImuInstallationPlane plane;
+    if (!ImuOrientation::parsePlane(selectedPlane.c_str(),plane) || (selectedSign!="1" && selectedSign!="-1")) {
+      sendError_(srv,400,"invalid_mounting","Mounting requires plane xy, yz or xz and normal sign 1 or -1.");return false;
+    }
+    const String canonical=ImuOrientation::planeKey(plane);
+    if ((canonical!=oldPlane || selectedSign.toInt()!=oldSign) && !sp.params.setBool("orient_valid",false)) {sendError_(srv,400,"invalid_mounting","Could not invalidate the old capture.");return false;}
+    if (!sp.params.set("orient_plane",canonical) || !sp.params.setInt("orient_normal_sign",selectedSign.toInt())) {sendError_(srv,400,"invalid_mounting","Could not store mounting declaration.");return false;}
+  }
   for (JsonPairConst kv : params) {
     const char* key = kv.key().c_str();
     if (!key || !*key || strcasecmp(key, "output_id") == 0) continue;
+    if (mounting && (!strcmp(key,"orient_plane") || !strcmp(key,"orient_normal_sign"))) continue;
     if (SensorConfigEdit::protectedInstallationParam(key)) {
       sendError_(srv, 400, "protected_orientation", "Use the installation capture or clear operation."); return false;
     }

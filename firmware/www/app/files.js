@@ -5,10 +5,19 @@ export async function files(ctx,path='/') {
   let listing,offset=0,revision;
   const page=ctx.mount('Files');
   page.append(element('p',path));
-  const mode=element('p');page.append(mode);
-  const updateMode=state=>mode.textContent=state.upload_mode?'Upload mode active: manual file changes are locked.':state.storage_local?'Local SD available.':'SD unavailable or owned by USB.';
+  const mode=element('p'),transfer=element('p'),sessionSummary=element('p'),modeActions=element('div',null,{class:'actions'});
+  page.append(mode,transfer,sessionSummary,modeActions);
+  const updateMode=state=>{
+    mode.textContent=state.upload_mode?'Upload mode active: manual file changes are locked.':state.storage_local?'Local SD available.':'SD unavailable or owned by USB.';
+    transfer.textContent=state.usb_enabled?`USB: ${state.usb_transfer_label}. Finish copying and eject on the computer before exiting upload mode.`:'';
+    modeActions.replaceChildren();
+    const action=(label,path)=>button(label,()=>ctx.mutate(()=>ctx.api.write(`/api/v1/upload-mode/${path}`,{},null,'POST'),()=>ctx.refreshState()));
+    if(state.upload_mode) {
+      modeActions.append(state.upload_exit_pending?action('Cancel exit','cancel-exit'):action('Exit upload mode','exit'));
+      if(state.usb_state==='error')modeActions.append(action('Retry storage','retry-storage'));
+    } else modeActions.append(action('Enter upload mode','enter'));
+  };
   updateMode(ctx.state);
-  page.append(button('Enter upload mode',()=>ctx.mutate(()=>ctx.api.write('/api/v1/upload-mode/enter',{},null,'POST'),()=>ctx.refreshState())),button('Exit upload mode',()=>ctx.mutate(()=>ctx.api.write('/api/v1/upload-mode/exit',{},null,'POST'),()=>ctx.refreshState())));
   if(path!=='/') {
     const parent=path.substring(0,path.lastIndexOf('/'))||'/';
     page.append(element('p')).append(element('a','Parent directory',{href:`#files?path=${encodeURIComponent(parent)}`}));
@@ -94,6 +103,11 @@ export async function files(ctx,path='/') {
     if(!ctx.active())return;
     listing=response;offset=nextOffset;revision=response.revision;renderTable();
   }
-  await load(0);
-  return {inspect:()=>ctx.api.read(`/api/ui/files?path=${encodeURIComponent(path)}&offset=0`),onState:updateMode};
+  try {
+    if(ctx.state.storage_local!==false)await load(0);
+    const summary=await ctx.api.read('/api/ui/state?sessions=1');
+    if(summary.sessions)sessionSummary.textContent=`Sessions: ${summary.sessions.complete} importable, ${summary.sessions.incomplete} incomplete, ${summary.sessions.archives_preparing} archives being prepared.`;
+  } catch(problem){ctx.error(problem);}
+  let storageAvailable=ctx.state.storage_local;
+  return {inspect:()=>ctx.api.read(`/api/ui/files?path=${encodeURIComponent(path)}&offset=0`),onState:state=>{updateMode(state);if(state.storage_local && storageAvailable===false)load(0).catch(ctx.error);storageAvailable=state.storage_local;}};
 }

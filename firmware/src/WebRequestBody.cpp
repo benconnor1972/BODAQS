@@ -10,7 +10,7 @@ struct Request {
   bool complete = false;
 };
 WebServer* currentServer = nullptr;
-const String* currentBody = nullptr;
+String* currentBody = nullptr;
 }
 
 bool isCurrent(WebServer& server) { return currentServer == &server && currentBody; }
@@ -20,6 +20,8 @@ String sensorId(WebServer& server) {
   if (deserializeJson(request, *currentBody) || !request["id"].is<unsigned>()) return String();
   return String(request["id"].as<unsigned>());
 }
+
+char* buffer(WebServer& server) { return isCurrent(server) && currentBody->length() ? &(*currentBody)[0] : nullptr; }
 
 String body(WebServer& server) {
   return currentServer == &server && currentBody ? *currentBody : server.arg("plain");
@@ -38,7 +40,7 @@ void registerJson(WebServer& server, const char* path, HTTPMethod method,
     }
     *request = Request{}; // release capacity when the request is done
   }, [&server, request, limit]() {
-    if (!server.header("Content-Type").startsWith("application/json")) return;
+    if (!server.header("Content-Type").startsWith("application/json")) { *request = Request{}; return; }
     auto& raw = server.raw();
     if (raw.status == RAW_START) {
       *request = Request{};

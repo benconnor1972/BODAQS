@@ -1,3 +1,4 @@
+#include "JsonHttpResponse.h"
 #include "WebRequestBody.h"
 #include "Routes_Files.h"
 #include "StorageFilesystem.h"
@@ -33,7 +34,7 @@ bool pathArg(WebServer& server,String& path,bool mutation=false) {
   if(!WebFilePolicy::validPath(path.c_str()) || (mutation && WebFilePolicy::protectedPath(path.c_str()))) {server.send(400,"text/plain","Invalid or protected path");return false;}
   return true;
 }
-void json(WebServer& server,int code,JsonDocument& doc) {String text;serializeJson(doc,text);server.sendHeader("Cache-Control","no-store");server.send(code,"application/json",text);}
+void json(WebServer& server,int code,JsonDocument& doc) {JsonHttpResponse::send(server,code,doc);}
 bool isFileInDir_(const String& path,const String& directory) {return path.startsWith(directory) && path.indexOf('/',directory.length())<0;}
 
 struct DirectoryState {String revision;unsigned count=0;};
@@ -78,8 +79,8 @@ void listing(WebServer& server) {
 }
 void mutate(WebServer& server) {
   if(!writable(server))return;
-  const String body=WebRequestBody::body(server);if(!body.length() || body.length()>16384){server.send(413);return;}
-  JsonDocument request;if(deserializeJson(request,body)) {server.send(400);return;}
+  char* body=WebRequestBody::buffer(server);
+  JsonDocument request;if(!body || deserializeJson(request,body) || !request.is<JsonObject>()) {server.send(400);return;}
   const String action=request["action"] | "";
   if(action=="mkdir" || action=="rmdir") {
     String path=canonical(request["path"] | "");
@@ -338,14 +339,14 @@ void registerFileRoutes(WebServer& server) {
   });
 
   // Stage uploads beside the target; explicit replacement retains a recovery backup.
-  struct Upload {File file;String target,temporary,backup;bool ok=false,replace=false;unsigned files=0;};
+  struct Upload {File file;String target,temporary,backup;bool ok=false,replace=false,ownsTemporary=false;unsigned files=0;};
   auto state=std::make_shared<Upload>();
   server.on("/api/ui/files/upload",HTTP_POST,[S,state](){
     JsonDocument response;response["ok"]=state->ok && state->files==1;
     response["path"]=state->target;
     if(!state->ok)response["message"]="Upload failed or target exists. Incomplete .upload-part and .upload-backup files may require inspection.";
     json(*S,state->ok && state->files==1?200:409,response);
-    state->file.close();if(state->temporary.length())StorageFilesystem::card().remove(state->temporary);
+    state->file.close();if(state->ownsTemporary && state->temporary.length())StorageFilesystem::card().remove(state->temporary);
     *state=Upload{};
   },[S,state](){
     if(!S->header("Content-Type").startsWith("multipart/form-data"))return;
@@ -361,11 +362,12 @@ void registerFileRoutes(WebServer& server) {
       if(!WebFilePolicy::validPath(state->target.c_str()) || WebFilePolicy::protectedPath(state->target.c_str()) || (StorageFilesystem::card().exists(state->target) && !state->replace))return;
       state->temporary=state->target+".upload-part";
       if(StorageFilesystem::card().exists(state->temporary))return;
-      state->file=StorageFilesystem::card().open(state->temporary,"w");state->ok=bool(state->file);
+      state->file=StorageFilesystem::card().open(state->temporary,"w");state->ok=bool(state->file);state->ownsTemporary=state->ok;
     } else if(upload.status==UPLOAD_FILE_WRITE) {
       if(state->ok) state->ok=ConfigManager::configurationMutable() && !UploadModeManager::isActive() && StorageFilesystem::ownership().localAvailable() && state->file.write(upload.buf,upload.currentSize)==upload.currentSize;
     } else if(upload.status==UPLOAD_FILE_END) {
       if(state->file){state->file.flush();state->file.close();}
+      state->ok=state->ok && ConfigManager::configurationMutable() && !StorageManager_recordingIoPending() && !UploadModeManager::isActive() && StorageFilesystem::ownership().localAvailable();
       if(state->ok) {
         const bool existing=StorageFilesystem::card().exists(state->target);
         if(existing && state->replace) {
@@ -380,7 +382,7 @@ void registerFileRoutes(WebServer& server) {
         }
       }
     } else if(upload.status==UPLOAD_FILE_ABORTED) {
-      state->file.close();if(state->temporary.length())StorageFilesystem::card().remove(state->temporary);*state=Upload{};
+      state->file.close();if(state->ownsTemporary && state->temporary.length())StorageFilesystem::card().remove(state->temporary);*state=Upload{};
     }
   });
 }

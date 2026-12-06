@@ -5,6 +5,7 @@ activation, validation, and recovery are production implementations. BCrypt is
 the Windows host SHA-256 provider; hardware card durability is not simulated.
 """
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -29,6 +30,7 @@ def main():
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
 #include <bcrypt.h>
 struct mbedtls_sha256_context {BCRYPT_ALG_HANDLE algorithm=nullptr;BCRYPT_HASH_HANDLE hash=nullptr;};
@@ -40,6 +42,15 @@ inline int mbedtls_sha256_starts_ret(mbedtls_sha256_context* c,int){
 inline int mbedtls_sha256_update_ret(mbedtls_sha256_context* c,const uint8_t* data,size_t length){return BCryptHashData(c->hash,const_cast<PUCHAR>(data),length,0);}
 inline int mbedtls_sha256_finish_ret(mbedtls_sha256_context* c,uint8_t* out){return BCryptFinishHash(c->hash,out,32,0);}
 inline void mbedtls_sha256_free(mbedtls_sha256_context* c){BCryptDestroyHash(c->hash);BCryptCloseAlgorithmProvider(c->algorithm,0);}
+#else
+#include <openssl/sha.h>
+struct mbedtls_sha256_context {SHA256_CTX value;};
+inline void mbedtls_sha256_init(mbedtls_sha256_context*){}
+inline int mbedtls_sha256_starts_ret(mbedtls_sha256_context* c,int){return SHA256_Init(&c->value)?0:-1;}
+inline int mbedtls_sha256_update_ret(mbedtls_sha256_context* c,const uint8_t* data,size_t length){return SHA256_Update(&c->value,data,length)?0:-1;}
+inline int mbedtls_sha256_finish_ret(mbedtls_sha256_context* c,uint8_t* out){return SHA256_Final(out,&c->value)?0:-1;}
+inline void mbedtls_sha256_free(mbedtls_sha256_context*){}
+#endif
 ''',encoding='utf-8')
         stubs={
             'LoggingManager.h':'#include "StorageFilesystem.h"\nnamespace LoggingManager {inline bool configurationLocked(){return WebTest::locked;}}',
@@ -95,7 +106,11 @@ int main(int,char** argv) {
  WebBundle::serveShell(server);assert(server.code==303 && server.headers.at("Location").indexOf(argv[4])>=0);
  server.request("/recovery/action",HTTP_POST,{{"bundle",argv[4]},{"category","bundles"},{"action","remove"}});
  assert(std::filesystem::exists(WebTest::root/"www/bundles"/argv[4]));
- std::ofstream(WebTest::root/"www/bundles"/argv[4]/"index.html",std::ios::trunc)<<"corrupted";
+ String alias(argv[4]);alias.toUpperCase();
+ server.request("/recovery/action",HTTP_POST,{{"bundle",alias},{"category","bundles"},{"action","remove"}});
+ assert(std::filesystem::exists(WebTest::root/"www/bundles"/argv[4]));
+
+ std::ofstream(WebTest::root/"www/bundles"/argv[4]/"index.html",std::ios::trunc)<<"<h1>Other</h1>";
  WebBundle::serveShell(server);assert(server.code==200 && server.body.indexOf("No complete compatible")>=0);
  server.request((String("/web/")+argv[4]+"/index.html").c_str());assert(server.code==404);
  std::cout<<"Production bundle HTTP: install, interrupted upload, explicit activation, lock, torn record, protected active removal and corruption passed\n";
@@ -107,7 +122,7 @@ int main(int,char** argv) {
         subprocess.run([args.compiler,'-std=c++17','-DNOMINMAX','-DARDUINOJSON_ENABLE_ARDUINO_STRING=1',
                         '-DARDUINOJSON_ENABLE_ARDUINO_STREAM=0','-DARDUINOJSON_ENABLE_PROGMEM=0',
                         '-I',str(work),'-I',str(root/'test/web-host'),'-I',str(root/'src'),'-I',str(json_include),
-                        str(work/'production.cpp'),str(work/'fixture.cpp'),'-lbcrypt','-o',str(binary)],check=True)
+                        str(work/'production.cpp'),str(work/'fixture.cpp'),('-lbcrypt' if os.name=='nt' else '-lcrypto'),'-o',str(binary)],check=True)
         subprocess.run([str(binary),str(card),str(first),str(second),first_id,second_id],check=True)
 
 

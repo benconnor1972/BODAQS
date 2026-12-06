@@ -38,6 +38,7 @@ test: $(TEST_BIN)
 	$(PYTHON) ../tools/test_web_bundle_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_web_request_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_web_files_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_web_json_runtime.py --compiler "$(CXX)"
 	node --test web-ui/*.test.mjs
 	$(PYTHON) ../tools/test_production_package.py
 	$(PYTHON) ../tools/test_adc_setup_runtime.py --compiler "$(CXX)"
