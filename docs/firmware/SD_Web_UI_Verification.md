@@ -153,6 +153,21 @@ correction. Runtime heap/stack margins still need measurement.
 Bundle `0.1.2-7a6b795e97` builds and verifies; this revision is not yet installed
 on the logger.
 
+### Assets-only sensor/action presentation update
+
+Further user feedback removes the sensor-list Output column and individual
+Saved and effective state section, requests button styling for sensor and
+assets-management actions, and puts each warning on its own line. These are
+presentation changes; firmware interfaces and sensor operations are unchanged.
+
+All 17 browser tests pass. Regressions cover retained local/CAN assignments with
+the revised columns/actions, the assets-management button class, editor saving
+without the removed section, and separate escaped warning paragraphs in the
+running app. Package build/verification and round-trip tests pass. Bundle
+`0.1.3-f0a41f48b0` is compatible with the flashed 0.1.2 firmware and does not
+require another firmware build or reflash. It has not yet been installed on the
+logger.
+
 ### Remaining physical gates
 
 This is an implemented and host-tested change, not a hardware-qualified release.

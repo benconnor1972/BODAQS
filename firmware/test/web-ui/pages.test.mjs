@@ -63,7 +63,7 @@ test('sensor names render as text rather than executable markup',async()=>{
   dom.window.close();
 });
 
-test('sensor list preserves local assignments, output columns and matching action appearance',async()=>{
+test('sensor list preserves local assignments, omits output and uses matching action buttons',async()=>{
   const assignments=['AIN2','I2C1 [0x68]','UART1','GPIO34','CAN node 2 / On-node IMU'];
   const api={read:async path=>{
     const index=Number(new URL(path,'http://logger.local').searchParams.get('offset'));
@@ -71,14 +71,14 @@ test('sensor list preserves local assignments, output columns and matching actio
   }};
   const {ctx,dom}=context(api,{sensor_count:5,configuration_revision:'one',sensor_types:[]});
   await sensors(ctx);
-  assert.deepEqual([...document.querySelectorAll('th')].map(node=>node.textContent),['#','Name','Type','Input','State','Output','Actions']);
+  assert.deepEqual([...document.querySelectorAll('th')].map(node=>node.textContent),['#','Name','Type','Input','State','Actions']);
   const rows=[...document.querySelectorAll('tbody tr')];
   assert.deepEqual(rows.map(row=>row.cells[3].textContent),assignments);
-  assert.equal(rows[0].cells[5].textContent,'RAW');
   for(const row of rows) {
-    const actions=[...row.cells[6].querySelectorAll('a,button')];
+    const actions=[...row.cells[5].querySelectorAll('a,button')];
     assert.deepEqual(actions.map(node=>node.textContent),['Edit','Mute','Delete']);
-    assert.ok(actions.every(node=>node.classList.contains('sensor-list-action')));
+    assert.ok(actions[0].classList.contains('button-link'));
+    assert.ok(actions.slice(1).every(node=>node.tagName==='BUTTON' && !node.classList.contains('sensor-list-action')));
   }
   dom.window.close();
 });
@@ -119,6 +119,7 @@ test('files uses a header selection checkbox, compact forms, folder icons and co
   assert.ok(rows[0].querySelector('a[download]').classList.contains('button-link'));
   assert.match(rows[1].cells[1].textContent,/📁.*rides/);
   assert.equal(rows[2].querySelector('a[href="/recovery"]').textContent,'Manage web UI assets');
+  assert.ok(rows[2].querySelector('a[href="/recovery"]').classList.contains('button-link'));
   assert.equal(rows[2].querySelector('button'),null);
   const upload=document.querySelector('input[type=file]').closest('form');
   assert.ok(upload.classList.contains('inline-form'));assert.equal(upload.firstElementChild.textContent,'Upload');
@@ -165,4 +166,18 @@ test('local BMI270 mounting fields are rendered from firmware metadata',async()=
   assert.equal(document.querySelector('[name=orient_plane]').value,'xy');
   assert.equal(document.querySelector('[name=orient_normal_sign]').value,'-1');
   dom.window.close();
+});
+
+test('sensor editor omits saved/effective state before and after saving',async()=>{
+  const api={read:async path=>path.includes('sensor-types')?{sensor_types:[{params:[]}]}:
+    {configuration_revision:'one',sensor:{name:'Fork',type:'analog_pot',provider:'local',params:{}}},
+    write:async()=>({configuration_revision:'two',runtime_rebuilt:true})};
+  const {ctx,dom}=context(api,{sensor_types:[{type:'analog_pot',label:'Analog Pot'}]});
+  const view=await sensor(ctx,0);
+  assert.equal([...document.querySelectorAll('legend')].some(node=>node.textContent==='Saved and effective state'),false);
+  assert.equal(document.querySelector('details'),null);
+  document.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(view.revision(),'two');assert.equal(document.querySelector('details'),null);
+  assert.match(document.querySelector('.notice').textContent,/Saved/);dom.window.close();
 });

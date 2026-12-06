@@ -1,9 +1,9 @@
-import {element,button,field,read,section,details,form} from './dom.js';
+import {element,button,field,read,section,form} from './dom.js';
 
 export async function sensors(ctx) {
   const page=ctx.mount('Sensors');
   const table=element('table'),head=element('tr');
-  for(const title of ['#','Name','Type','Input','State','Output','Actions'])head.append(element('th',title));
+  for(const title of ['#','Name','Type','Input','State','Actions'])head.append(element('th',title));
   const heading=element('thead'),body=element('tbody');heading.append(head);
   table.append(heading,body);const tableHost=element('div',null,{class:'table-scroll'});tableHost.append(table);page.append(tableHost);
   let revision=ctx.state.configuration_revision;
@@ -15,13 +15,12 @@ export async function sensors(ctx) {
     revision=response.configuration_revision;
     const sensor=response.sensors[0];if(!sensor)continue;rows.push(sensor);
     const row=element('tr');
-    const output=sensor.type==='bmi270_imu_i2c'?'native streams':sensor.output_mode??'RAW';
-    for(const text of [sensor.index,sensor.name,sensor.type_label,sensor.assignment_label??'Assignment unavailable',sensor.muted?'muted':'active',output])row.append(element('td',text));
-    const actions=element('td',null,{class:'sensor-list-actions'});actions.append(element('a','Edit',{href:`#sensor/${sensor.index}`,class:'sensor-list-action'}),document.createTextNode(' '));
-    actions.append(button(sensor.muted?'Unmute':'Mute',()=>ctx.mutate(()=>ctx.api.write(`/api/ui/sensor?id=${sensor.index}`,{muted:!sensor.muted},revision),()=>ctx.reload()),'sensor-list-action'),document.createTextNode(' '));
+    for(const text of [sensor.index,sensor.name,sensor.type_label,sensor.assignment_label??'Assignment unavailable',sensor.muted?'muted':'active'])row.append(element('td',text));
+    const actions=element('td',null,{class:'sensor-list-actions'});actions.append(element('a','Edit',{href:`#sensor/${sensor.index}`,class:'button-link'}),document.createTextNode(' '));
+    actions.append(button(sensor.muted?'Unmute':'Mute',()=>ctx.mutate(()=>ctx.api.write(`/api/ui/sensor?id=${sensor.index}`,{muted:!sensor.muted},revision),()=>ctx.reload())),document.createTextNode(' '));
     actions.append(button('Delete',()=>{
       if(confirm(`Delete sensor ${sensor.name}?`))ctx.mutate(()=>ctx.api.write(`/api/v1/sensor?id=${sensor.index}`,undefined,revision,'DELETE'),()=>ctx.reload());
-    },'sensor-list-action'));row.append(actions);body.append(row);
+    }));row.append(actions);body.append(row);
   }
   const editor=form(page,async()=>{
     const data={type:read(type),name:read(name),provider:read(provider),endpoint:read(endpoint)};
@@ -71,9 +70,6 @@ export async function sensor(ctx,index) {
       ctx.mutate(()=>ctx.api.write(`/api/ui/sensor?id=${index}`,{migration:{type:read(replacement),profile:read(profile)}},revision),()=>{ctx.clean();ctx.reload();});
     }));
   }
-  const state=section(page,'Saved and effective state');
-  state.append(element('p','Saved settings are desired configuration. Acquisition readiness and verified remote application are separate states.'));
-  details(state,'Current configuration and remote application',saved);
   if(saved.type==='bmi270_imu_i2c' || saved.type==='lsm6dso32x_imu' || saved.type.includes('bmi270')) {
     const orientation=section(page,'Installation orientation');
     orientation.append(element('p','Save mounting plane and normal direction first. Keep the bicycle level and still during capture.'));
@@ -94,8 +90,7 @@ export async function sensor(ctx,index) {
   async function save() {
     const data={name:read(name),provider:read(provider),endpoint:read(endpoint),muted:read(muted),params:Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,read(input)]))};
     await ctx.mutate(()=>ctx.api.write(`/api/ui/sensor?id=${index}`,data,revision),result=>{
-      revision=result.configuration_revision;ctx.clean();status.textContent=result.runtime_rebuilt?'Saved and local runtime rebuilt. Inspect remote effective state separately.':'Saved. Inspect applied state and any restart requirement.';
-      details(state,'Latest save result',result);
+      revision=result.configuration_revision;ctx.clean();status.textContent=result.runtime_rebuilt?'Saved and local runtime rebuilt.':'Saved. Check any restart warning above.';
     });
   }
   return {revision:()=>revision};

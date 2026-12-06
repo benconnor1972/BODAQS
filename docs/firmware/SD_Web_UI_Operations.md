@@ -56,6 +56,21 @@ on-demand selected-file ZIP downloads; it does not change recording/import
 formats or the separate handling of existing archived session files.
 The `/recovery` URL remains valid under its new page title.
 
+### Sensor/action presentation update (0.1.3)
+
+Bundle `0.1.3-f0a41f48b0` makes the assets-management action and sensor-list
+actions use the same button appearance as other file actions. Sensor lists no
+longer show the Output column. Individual editors no longer show the Saved and
+effective state section or append raw save results. Each warning appears on its
+own line in the shared warning panel; text remains escaped.
+
+This is an assets-only update compatible with the already installed 0.1.2
+firmware. No reflash is needed. Open **Web UI assets**, choose the new `.tar`
+under Install, select **Install bundle**, then **Validate and activate** for
+`0.1.3-f0a41f48b0`. Installation and activation still require idle recording and
+local ownership of the card. Existing API fields, including output mode, remain
+available to machine clients.
+
 ## Recovery and interrupted installation
 
 `/recovery` is embedded and works without JavaScript or an executable bundle.

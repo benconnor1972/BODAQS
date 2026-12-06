@@ -54,7 +54,7 @@ async function refreshState() {
     if(state.application_pending)notes.push('Configuration application is pending.');
     if(state.application_error)notes.push(`Saved configuration was not fully applied: ${state.application_error}`);
     if(view.revision?.() && view.revision()!==state.configuration_revision)notes.push('Configuration changed since this page was loaded. Review current state before saving.');
-    connection.textContent=notes.join(' ');connection.classList.remove('error');view.onState?.(state);lock();return state;
+    connection.replaceChildren(...notes.map(note=>element('p',note)));connection.classList.remove('error');view.onState?.(state);lock();return state;
   } catch(problem) {
     connected=false;connection.textContent=problem.message;connection.classList.add('error');lock();throw problem;
   }

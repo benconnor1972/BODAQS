@@ -18,7 +18,8 @@ test('the app has no state inspector and requires a page reload after an uncerta
     }
     return new Response(JSON.stringify(path.startsWith('/api/ui/files')?
       {entries:[],total:0,next:-1,revision:'one'}:
-      {api_version:1,capabilities:['config','sensors','files','orientation'],configuration_mutable:true,storage_local:true,logger_name:'Bench'}));
+      {api_version:1,capabilities:['config','sensors','files','orientation'],configuration_mutable:true,storage_local:true,logger_name:'Bench',
+        restart_required:true,configuration_conflict:true,issues:[{sensor_name:'Fork',code:'missing'},{sensor_name:'<img>',code:'offline'}]}));
   };
   // Suppress the background polling and request watchdog timers during import.
   globalThis.setTimeout=()=>0;
@@ -26,6 +27,10 @@ test('the app has no state inspector and requires a page reload after an uncerta
     await import('../../www/app/app.js');
     globalThis.setTimeout=saved.setTimeout;
     assert.equal(document.querySelector('nav a[href="/recovery"]').textContent,'Web UI assets');
+    const warnings=[...document.querySelectorAll('#connection > p')].map(node=>node.textContent);
+    assert.equal(warnings.length,4);
+    assert.deepEqual(warnings.slice(-2),['Fork: missing','<img>: offline']);
+    assert.equal(document.querySelector('#connection img'),null);
     assert.equal([...document.querySelectorAll('button')].some(node=>/Inspect current state/i.test(node.textContent)),false);
     const action=[...document.querySelectorAll('button')].find(node=>node.textContent==='Enter upload mode');
     action.click();await new Promise(resolve=>setImmediate(resolve));

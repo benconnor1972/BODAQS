@@ -97,7 +97,7 @@ export async function files(ctx,path='/') {
       if(entry.directory)name.append(element('span','📁 ',{'aria-hidden':'true'}),element('a',`${entry.name}/`,{href:`#files?path=${encodeURIComponent(entry.path)}`}));
       else name.textContent=entry.name;
       const operations=element('td');
-      if(entry.protected)operations.append(element('a','Manage web UI assets',{href:'/recovery'}));
+      if(entry.protected)operations.append(element('a','Manage web UI assets',{href:'/recovery',class:'button-link'}));
       else if(entry.directory)operations.append(button('Remove empty folder',()=>{
         if(confirm(`Remove empty folder ${entry.name}?`))ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'rmdir',path:entry.path},null,'POST'),()=>load(0));
       }));

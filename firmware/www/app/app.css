@@ -143,6 +143,9 @@ small {
 /* ── Buttons ── */
 
 button, .button-link {
+  font-family: inherit;
+  line-height: 1.5;
+  vertical-align: middle;
   padding: var(--space-sm) var(--space-md);
   border: 1px solid var(--dim-grey);
   border-radius: 6px;
@@ -163,7 +166,7 @@ button:disabled {
   cursor: not-allowed;
 }
 
-.button-link { display: inline-block; text-decoration: none; font-family: inherit; }
+.button-link { display: inline-block; text-decoration: none; }
 .inline-form { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-md); margin: var(--space-lg) 0; }
 .inline-form label { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); min-width: 0; }
 .inline-form input { max-width: 100%; box-sizing: border-box; }
@@ -255,26 +258,6 @@ tbody tr:hover {
   th, td { padding: var(--space-xs); font-size: 0.85em; }
 }
 
-/* Sensor-list actions share the Edit link appearance while retaining forms. */
-a.sensor-list-action,
-button.sensor-list-action {
-  font: inherit;
-  color: LinkText;
-  text-decoration: underline;
-}
-
-button.sensor-list-action,
-button.sensor-list-action:hover {
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-}
-
-button.sensor-list-action:disabled {
-  color: var(--dim-grey);
-}
-
 /* Browser-rendered controls use the established page shell and form spacing. */
 .field {
   display: flex;
@@ -296,6 +279,7 @@ button.sensor-list-action:disabled {
   background: var(--status-warn-bg);
   color: var(--status-warn-fg);
 }
+#connection > p, #message > p { margin: 0; }
 .error {
   border-color: var(--status-error-bd) !important;
   background: var(--status-error-bg) !important;
