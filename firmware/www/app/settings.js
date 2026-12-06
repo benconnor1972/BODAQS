@@ -1,4 +1,4 @@
-import {element,button,field,read,section,details,form} from './dom.js';
+import {element,button,field,read,section,details,form,setNotice} from './dom.js';
 
 export async function settings(ctx) {
   const response=await ctx.api.read('/api/v1/config');
@@ -43,7 +43,7 @@ export async function settings(ctx) {
   });
   editor.append(element('button','Save settings',{type:'submit'}));
   ctx.watch(editor);
-  const status=element('p',null,{class:'notice'});page.append(status);
+  const status=element('p',null,{class:'notice',role:'status',hidden:''});page.append(status);
   const migration=config.production_migration;
   if(migration?.pending) {
     details(page,'Review required configuration migration',migration.changes);
@@ -63,8 +63,8 @@ export async function settings(ctx) {
     });
     await ctx.mutate(()=>ctx.api.write('/api/ui/config',data,revision),result=>{
       revision=result.configuration_revision;ctx.clean();
-      status.textContent='Settings saved. Startup capture takes effect on the next boot; network changes may require reconnecting or restarting Wi-Fi.';
-    });
+      setNotice(status,'Settings saved. Startup capture takes effect on the next boot; network changes may require reconnecting or restarting Wi-Fi.');
+    },'Saving…');
   }
   return {revision:()=>revision};
 }

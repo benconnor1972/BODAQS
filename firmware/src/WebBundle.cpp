@@ -244,15 +244,20 @@ String escape(const String& text) {
   }
   return out;
 }
-void recovery(WebServer& server, const String& message = String()) {
+void recovery(WebServer& server, const String& message = String(), const char* tone = "warn") {
   activity();
   server.sendHeader("Cache-Control", "no-store");
   server.setContentLength(CONTENT_LENGTH_UNKNOWN);
   server.send(200, "text/html", "");
-  server.sendContent(F("<!doctype html><meta charset='utf-8'><meta name='viewport' content='width=device-width'><title>Web UI assets</title><h1>Web UI assets</h1><p><a href='/'>Open normal UI</a></p>"));
-  if (message.length()) server.sendContent("<p>" + escape(message) + "</p>");
+  server.sendContent(F("<!doctype html><html lang='en'><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Web UI assets</title><style>"));
+  // Keep recovery independent of SD assets and send its small style in chunks.
+  server.sendContent(F(":root{--shadow-grey:#212227;--dim-grey:#637074;--lavender-grey:#8693ab;--powder-blue:#aab9cf;--pale-sky:#bdd4e7;--space-xs:4px;--space-sm:8px;--space-md:12px;--space-lg:16px;--space-xl:24px;--status-success-bg:#e7f5e7;--status-success-fg:#2d6a2d;--status-success-bd:#8bc34a;--status-error-bg:#ffe7e7;--status-error-fg:#8b2020;--status-error-bd:#e57373;--status-warn-bg:#fff3cd;--status-warn-fg:#665500;--status-warn-bd:#ffe08a}"));
+  server.sendContent(F("body{font:14px/1.5 system-ui,-apple-system,'Segoe UI',Roboto,Arial,sans-serif;color:var(--shadow-grey);margin:var(--space-lg)}h1{font-size:1.5em;margin:0 0 var(--space-md)}h2{font-size:1.1em;margin:var(--space-xl) 0 var(--space-sm)}nav{background:var(--shadow-grey);padding:var(--space-sm) var(--space-md);border-radius:8px}nav a{color:var(--pale-sky);margin-right:var(--space-md)}nav [aria-current]{color:var(--lavender-grey);font-weight:700}form{background:var(--pale-sky);border:1px solid var(--dim-grey);border-radius:8px;padding:var(--space-md);margin:var(--space-lg) 0}p{overflow-wrap:anywhere}"));
+  server.sendContent(F("button,input{font:inherit;border:1px solid var(--dim-grey);border-radius:6px;padding:var(--space-sm) var(--space-md);max-width:100%;box-sizing:border-box}button{background:var(--lavender-grey);color:white;cursor:pointer}button:hover{background:var(--powder-blue);color:var(--shadow-grey)}:focus-visible{outline:2px solid var(--lavender-grey);outline-offset:2px}.notice{padding:var(--space-sm) var(--space-md);border:1px solid;border-radius:6px}.ok{background:var(--status-success-bg);color:var(--status-success-fg);border-color:var(--status-success-bd)}.err{background:var(--status-error-bg);color:var(--status-error-fg);border-color:var(--status-error-bd)}.warn{background:var(--status-warn-bg);color:var(--status-warn-fg);border-color:var(--status-warn-bd)}@media(max-width:480px){body{font-size:15px;margin:var(--space-sm)}form{padding:var(--space-sm)}}"));
+  server.sendContent(F("</style><body><h1>Web UI assets</h1><nav><a href='/'>Open normal UI</a><span aria-current='page'>Web UI assets</span></nav>"));
+  if (message.length()) server.sendContent(String("<p role='status' class='notice ") + tone + "'>" + escape(message) + "</p>");
   if (!available()) {
-    server.sendContent(F("<p>SD unavailable. Insert a card and return ownership to the logger, then refresh.</p>"));
+    server.sendContent(F("<p role='status' class='notice warn'>SD unavailable. Insert a card and return ownership to the logger, then refresh.</p>"));
   } else {
     const Selection current = selection(), previous = selection(true);
     server.sendContent("<p>Active: " + escape(current.id) + "<br>Previous: " + escape(previous.id) + "</p>");
@@ -274,7 +279,7 @@ void recovery(WebServer& server, const String& message = String()) {
     }
     server.sendContent(F("<h2>Install</h2><p>Upload the release .tar, then explicitly activate the installed bundle above. Interrupted uploads remain in staging and can be removed here. The previous bundle remains available for rollback.</p><form method='post' action='/recovery/install' enctype='multipart/form-data'><input type='file' name='bundle' accept='.tar' required><button>Install bundle</button></form><p>Recovery cannot write while recording or upload mode is active. To install manually, extract the package beneath /www/bundles on SD, then activate it here.</p>"));
   }
-  server.sendContent("");
+  server.sendContent(F("</body></html>"));server.sendContent("");
 }
 
 String contentType(const String& path) {
@@ -337,12 +342,12 @@ void registerRoutes(WebServer& server) {
     bool ok = false;
     if (action == "activate" && category == "bundles") ok = activate(id);
     else if (action == "remove" && !id.equalsIgnoreCase(selection().id)) ok = removeTree(String(root) + "/" + category + "/" + id);
-    recovery(server, ok ? "Completed." : "Rejected or failed. Active bundle was not changed.");
+    recovery(server, ok ? "Completed." : "Rejected or failed. Active bundle was not changed.", ok ? "ok" : "err");
   });
   server.on("/recovery/install", HTTP_POST, [&server]() {
     const String message = installMessage.length() ? installMessage : "No completed upload.";
     delete installation; installation = nullptr;
-    recovery(server, message);
+    recovery(server, message, message.startsWith("Installed ") ? "ok" : "err");
   }, [&server]() {
     if (!server.header("Content-Type").startsWith("multipart/form-data")) return;
     auto& upload = server.upload();

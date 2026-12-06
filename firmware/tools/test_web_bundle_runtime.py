@@ -87,9 +87,12 @@ void upload(WebServer& server,const char* path,bool complete=true) {
 int main(int,char** argv) {
  WebTest::root=argv[1];WebServer server;WebBundle::registerRoutes(server);
  WebTest::mounted=false;server.request("/recovery");assert(server.code==200 && server.body.indexOf("SD unavailable")>=0);
+ assert(server.body.indexOf("<style>")>=0 && server.body.indexOf("--lavender-grey")>=0);
+ assert(server.body.indexOf("<link")<0 && server.body.indexOf("<script")<0);
+ assert(server.body.indexOf("notice warn")>=0);
  WebTest::mounted=true;server.request("/"); // shell has separate registration in production manager
  WebBundle::serveShell(server);assert(server.code==200 && server.body.indexOf("No complete compatible")>=0);
- upload(server,argv[2]);assert(server.body.indexOf("Installed ")>=0);
+ upload(server,argv[2]);assert(server.body.indexOf("Installed ")>=0 && server.body.indexOf("notice ok")>=0);
  server.request("/recovery/action",HTTP_POST,{{"bundle",argv[4]},{"category","bundles"},{"action","activate"}});assert(server.body.indexOf("Completed.")>=0);
  WebBundle::serveShell(server);assert(server.code==303 && server.headers.at("Location").indexOf(argv[4])>=0);
  server.request((String("/web/")+argv[4]+"/index.html").c_str());assert(server.code==200 && server.body=="<h1>First</h1>");
@@ -98,14 +101,14 @@ int main(int,char** argv) {
  server.request("/recovery/action",HTTP_POST,{{"bundle",argv[5]},{"category","staging"},{"action","remove"}});
  upload(server,argv[3]);assert(server.body.indexOf("Installed ")>=0);
  WebBundle::serveShell(server);assert(server.headers.at("Location").indexOf(argv[4])>=0);
- WebTest::locked=true;server.request("/recovery/action",HTTP_POST,{{"bundle",argv[5]},{"category","bundles"},{"action","activate"}});assert(server.body.indexOf("Nothing changed")>=0);WebTest::locked=false;
+ WebTest::locked=true;server.request("/recovery/action",HTTP_POST,{{"bundle",argv[5]},{"category","bundles"},{"action","activate"}});assert(server.body.indexOf("Nothing changed")>=0 && server.body.indexOf("notice warn")>=0);WebTest::locked=false;
  server.request("/recovery/action",HTTP_POST,{{"bundle",argv[5]},{"category","bundles"},{"action","activate"}});
  WebBundle::serveShell(server);assert(server.headers.at("Location").indexOf(argv[5])>=0);
  // A torn newest activation record selects the intact older record.
  std::ofstream(WebTest::root/"www/active1.json",std::ios::trunc)<<"{partial";
  WebBundle::serveShell(server);assert(server.code==303 && server.headers.at("Location").indexOf(argv[4])>=0);
  server.request("/recovery/action",HTTP_POST,{{"bundle",argv[4]},{"category","bundles"},{"action","remove"}});
- assert(std::filesystem::exists(WebTest::root/"www/bundles"/argv[4]));
+ assert(std::filesystem::exists(WebTest::root/"www/bundles"/argv[4]));assert(server.body.indexOf("notice err")>=0);
  String alias(argv[4]);alias.toUpperCase();
  server.request("/recovery/action",HTTP_POST,{{"bundle",alias},{"category","bundles"},{"action","remove"}});
  assert(std::filesystem::exists(WebTest::root/"www/bundles"/argv[4]));

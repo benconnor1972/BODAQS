@@ -168,6 +168,30 @@ running app. Package build/verification and round-trip tests pass. Bundle
 require another firmware build or reflash. It has not yet been installed on the
 logger.
 
+### Style-guide corrections
+
+The current [logger style guide](Logger_Web_UI_Style_Guide.md) records the adopted
+visual language and subsequent user-directed exceptions. All 18 browser tests
+pass, including hidden empty notices, progress before a deferred save completes,
+success/error classes, current-page navigation (including individual sensor
+editors), and selected-row state. Existing revision/uncertain-operation checks
+remain in place. Package round-trip and build/verify checks pass for
+`0.1.4-5fda5e0820`.
+
+Production recovery HTTP tests pass with the card unavailable and assert embedded
+styling, no stylesheet/script dependency, and success/warning/error classes.
+Install, interruption, activation, locks, torn records and active-bundle protection
+regressions remain passing. A headless Edge desktop preview with mocked data
+confirmed green confirmations, separate yellow warnings, navigation emphasis and
+file selection highlights. Real mobile and device checks remain pending.
+
+All three targets compile. Application flash/static RAM in bytes:
+A8 1,992,733/196,148; S3 Mini RC3 2,022,097/205,276; Thing Plus S3
+2,037,169/269,048. A8 flash increases by 2,476 bytes for the embedded-page
+correction versus the preceding firmware; static RAM is unchanged. Runtime heap
+and stack margins have not been remeasured. Neither these assets nor this
+firmware revision has been installed on the logger yet.
+
 ### Remaining physical gates
 
 This is an implemented and host-tested change, not a hardware-qualified release.

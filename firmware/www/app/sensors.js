@@ -1,4 +1,4 @@
-import {element,button,field,read,section,form} from './dom.js';
+import {element,button,field,read,section,form,setNotice} from './dom.js';
 
 export async function sensors(ctx) {
   const page=ctx.mount('Sensors');
@@ -59,7 +59,7 @@ export async function sensor(ctx,index) {
     controls[definition.key]=field(parameters,definition.key.replaceAll('_',' '),saved.params?.[definition.key]??definition.default,options);
   }
   editor.append(element('button','Save sensor',{type:'submit'}));ctx.watch(editor);
-  const status=element('p',null,{class:'notice'});page.append(status);
+  const status=element('p',null,{class:'notice',role:'status',hidden:''});page.append(status);
   if(saved.migration) {
     const group=section(page,'Legacy remote IMU migration');
     group.append(element('p',saved.message));
@@ -90,8 +90,8 @@ export async function sensor(ctx,index) {
   async function save() {
     const data={name:read(name),provider:read(provider),endpoint:read(endpoint),muted:read(muted),params:Object.fromEntries(Object.entries(controls).map(([key,input])=>[key,read(input)]))};
     await ctx.mutate(()=>ctx.api.write(`/api/ui/sensor?id=${index}`,data,revision),result=>{
-      revision=result.configuration_revision;ctx.clean();status.textContent=result.runtime_rebuilt?'Saved and local runtime rebuilt.':'Saved. Check any restart warning above.';
-    });
+      revision=result.configuration_revision;ctx.clean();setNotice(status,result.runtime_rebuilt?'Saved and local runtime rebuilt.':'Saved. Check any restart warning above.');
+    },'Saving…');
   }
   return {revision:()=>revision};
 }

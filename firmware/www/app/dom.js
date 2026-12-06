@@ -9,6 +9,11 @@ export function element(tag,text,attributes={}) {
   return node;
 }
 export function button(text,action,className='') {return element('button',text,{type:'button',class:className,onclick:action});}
+export function setNotice(node,text,tone='success') {
+  const kind={success:'ok',warning:'warn',error:'err',busy:'info'}[tone];
+  node.className=`notice alert-${kind}`;node.textContent=text;node.hidden=!text;
+  node.setAttribute('role',tone==='error'?'alert':'status');
+}
 export function field(parent,label,value,{name=label,type='text',choices,help,min,max,step}={}) {
   const row=element('label',null,{class:'field'});
   row.append(element('span',label));

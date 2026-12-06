@@ -1,5 +1,5 @@
 import {ApiClient,Selection,compatible} from './client.js';
-import {element} from './dom.js';
+import {element,setNotice} from './dom.js';
 import {settings} from './settings.js';
 import {sensors,sensor} from './sensors.js';
 import {files} from './files.js';
@@ -9,22 +9,23 @@ const page=document.querySelector('#page'),messageHost=document.querySelector('#
 let state,view={},generation=0,dirty=false,busy=false,reloadRequired=false,connected=false,mounted=false;
 let acceptedHash=location.hash||'#files';
 
-function message(text,error=false) {messageHost.replaceChildren(element('p',text));messageHost.classList.toggle('error',error);}
+function message(text,error=false) {setNotice(messageHost,text,error?'error':'success');}
 function error(error) {message(error.message||String(error),true);}
 function clean() {dirty=false;}
 function lock() {
+  page.setAttribute('aria-busy',String(busy));
   const allowed=connected && state?.configuration_mutable && !busy && !reloadRequired;
   for(const button of page.querySelectorAll('button[type=submit]'))button.disabled=!allowed;
 }
-async function mutate(action,after) {
-  if(busy){message('An operation is already in progress.');return null;}
+async function mutate(action,after,progress='Working…') {
+  if(busy)return null;
   if(reloadRequired){message('Reload the page and check the result before making another change.',true);return null;}
   if(!connected){message('Reconnect to the logger before making changes.',true);return null;}
-  busy=true;lock();
+  busy=true;lock();setNotice(messageHost,progress,'busy');
   try {
     const result=await action();
-    message('Operation completed.');
     if(after)await after(result);
+    message('Operation completed.');
     return result;
   } catch(problem) {
     error(problem);
@@ -54,9 +55,10 @@ async function refreshState() {
     if(state.application_pending)notes.push('Configuration application is pending.');
     if(state.application_error)notes.push(`Saved configuration was not fully applied: ${state.application_error}`);
     if(view.revision?.() && view.revision()!==state.configuration_revision)notes.push('Configuration changed since this page was loaded. Review current state before saving.');
-    connection.replaceChildren(...notes.map(note=>element('p',note)));connection.classList.remove('error');view.onState?.(state);lock();return state;
+    connection.className='notice alert-warn';connection.hidden=!notes.length;connection.setAttribute('role','status');
+    connection.replaceChildren(...notes.map(note=>element('p',note)));view.onState?.(state);lock();return state;
   } catch(problem) {
-    connected=false;connection.textContent=problem.message;connection.classList.add('error');lock();throw problem;
+    connected=false;setNotice(connection,problem.message,'error');lock();throw problem;
   }
 }
 async function render() {
@@ -64,6 +66,11 @@ async function render() {
   try {
     if(!state)await refreshState();
     const hash=(location.hash||'#files').slice(1),[route,query='']=hash.split('?');
+    const activePage=route==='settings'?'settings':route==='sensors'||route.startsWith('sensor/')?'sensors':'files';
+    for(const link of document.querySelectorAll('nav a[href^="#"]')) {
+      if(link.getAttribute('href')===`#${activePage}`)link.setAttribute('aria-current','page');
+      else link.removeAttribute('aria-current');
+    }
     const ctx={api,state,selection,active:()=>generation===token,mutate,message,error,clean,refreshState,
       navigate:value=>{location.hash=value;},reload:async()=>{clean();await refreshState();return render();},
       watch:form=>form.addEventListener('input',()=>{dirty=true;}),

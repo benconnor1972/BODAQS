@@ -71,6 +71,20 @@ under Install, select **Install bundle**, then **Validate and activate** for
 local ownership of the card. Existing API fields, including output mode, remain
 available to machine clients.
 
+### Style-guide corrections (0.1.4)
+
+Bundle `0.1.4-5fda5e0820` uses green success, yellow warning and red error
+feedback, hides empty notices, and shows Saving/Working progress. Navigation
+marks the active page, selected files are highlighted, and remaining spacing
+uses the documented scale. The current rules are in the
+[logger style guide](Logger_Web_UI_Style_Guide.md).
+
+The matching firmware adds a small embedded style to **Web UI assets**, including
+semantic operation feedback, without depending on the SD bundle. Install the
+new firmware as well as the bundle to obtain that page styling. The bundle's
+ordinary-page corrections also work on the previous firmware. This revision
+does not change API routes or saved configuration formats.
+
 ## Recovery and interrupted installation
 
 `/recovery` is embedded and works without JavaScript or an executable bundle.

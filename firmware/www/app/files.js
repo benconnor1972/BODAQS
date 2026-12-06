@@ -35,6 +35,10 @@ export async function files(ctx,path='/') {
     pageSelection.checked=selected().length>0;
     pageSelection.indeterminate=pageSelection.checked && !wholePage;
     pageSelection.disabled=!entries.length && !selected().length;
+    for(const row of tableHost.querySelectorAll('tbody tr')) {
+      const checkbox=row.querySelector('input[type=checkbox]');
+      if(checkbox){row.classList.toggle('selected',checkbox.checked);row.setAttribute('aria-selected',String(checkbox.checked));}
+    }
   };
   actions.append(selectionStatus);
   actions.append(button('Download selected',async()=>{

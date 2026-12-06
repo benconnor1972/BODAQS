@@ -39,7 +39,7 @@ body {
   font-size: 14px;
   line-height: 1.5;
   color: var(--shadow-grey);
-  margin: 20px;
+  margin: var(--space-lg);
 }
 
 .titlebar {
@@ -74,8 +74,8 @@ body {
 }
 
 h2 {
-  margin-top: 1.6em;
-  padding-bottom: .2em;
+  margin-top: var(--space-xl);
+  padding-bottom: var(--space-xs);
   border-bottom: 1px solid var(--dim-grey);
   font-size: 1.1em;
 }
@@ -131,13 +131,13 @@ input:disabled, select:disabled {
 }
 
 .row input[type='checkbox'] {
-  margin-left: .5em;
+  margin-left: var(--space-sm);
 }
 
 small {
   color: var(--dim-grey);
   font-size: 0.85em;
-  margin-left: .3em;
+  margin-left: var(--space-xs);
 }
 
 /* ── Buttons ── */
@@ -271,20 +271,9 @@ tbody tr:hover {
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-sm); margin: var(--space-md) 0; }
 .sensor-list-actions { white-space: nowrap; }
 .table-scroll { max-width: 100%; overflow-x: auto; }
-.notice, #message:not(:empty), #connection:not(:empty) {
-  padding: var(--space-sm) var(--space-md);
-  margin: var(--space-md) 0;
-  border: 1px solid var(--status-warn-bd);
-  border-radius: 6px;
-  background: var(--status-warn-bg);
-  color: var(--status-warn-fg);
-}
+.notice { margin: var(--space-md) 0; }
+.notice:empty { display: none; }
 #connection > p, #message > p { margin: 0; }
-.error {
-  border-color: var(--status-error-bd) !important;
-  background: var(--status-error-bg) !important;
-  color: var(--status-error-fg) !important;
-}
 pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 details { margin: var(--space-sm) 0; }
 input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible {
@@ -296,4 +285,22 @@ input:focus-visible, select:focus-visible, button:focus-visible, a:focus-visible
   .field > span { min-width: 0; }
   .field input:not([type='checkbox']), .field select { max-width: 100%; box-sizing: border-box; }
   .sensor-list-actions { white-space: normal; }
+}
+
+.topnav a[aria-current='page'] {
+  color: var(--lavender-grey);
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: var(--space-xs);
+}
+tbody tr.selected {
+  background: var(--pale-sky);
+  box-shadow: inset var(--space-xs) 0 var(--lavender-grey);
+}
+.alert-info {
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--dim-grey);
+  border-radius: 6px;
+  background: var(--pale-sky);
+  color: var(--shadow-grey);
 }

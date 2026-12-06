@@ -28,6 +28,7 @@ test('settings retains the displayed revision and omits the retired recording fo
     write:async(path,data,revision)=>{writes.push({path,data,revision});return {configuration_revision:'saved-revision'};}};
   const {ctx,dom,dirty}=context(api,{sample_rates:[100,200],log_formats:['bodaqs_multi_stream_binary']});
   const view=await settings(ctx);
+  assert.equal(document.querySelector('.notice').hidden,true);
   assert.equal(document.querySelector('[name=log_format]'),null);
   assert.equal(view.inspect,undefined);
   const name=document.querySelector('[name=logger_name]');name.value='Unsaved';name.dispatchEvent(new dom.window.Event('input',{bubbles:true}));
@@ -111,7 +112,10 @@ test('files uses a header selection checkbox, compact forms, folder icons and co
   const toggle=document.querySelector('thead input[type=checkbox]');assert.ok(toggle);
   toggle.checked=true;toggle.dispatchEvent(new dom.window.Event('change'));
   assert.deepEqual(ctx.selection.paths,['/ride.bdq']);assert.equal(document.querySelector('tbody input').checked,true);
+  assert.equal(document.querySelector('tbody tr').classList.contains('selected'),true);
+  assert.equal(document.querySelector('tbody tr').getAttribute('aria-selected'),'true');
   toggle.checked=false;toggle.dispatchEvent(new dom.window.Event('change'));assert.deepEqual(ctx.selection.paths,[]);
+  assert.equal(document.querySelector('tbody tr').classList.contains('selected'),false);
   const labels=[...document.querySelectorAll('button')].map(node=>node.textContent);
   assert.equal(labels.includes('Select page'),false);assert.equal(labels.includes('Clear selection'),false);
   assert.equal(labels.includes('Download ZIP'),false);assert.equal(document.querySelector('iframe'),null);
@@ -174,10 +178,13 @@ test('sensor editor omits saved/effective state before and after saving',async()
     write:async()=>({configuration_revision:'two',runtime_rebuilt:true})};
   const {ctx,dom}=context(api,{sensor_types:[{type:'analog_pot',label:'Analog Pot'}]});
   const view=await sensor(ctx,0);
+  assert.equal(document.querySelector('.notice').hidden,true);
   assert.equal([...document.querySelectorAll('legend')].some(node=>node.textContent==='Saved and effective state'),false);
   assert.equal(document.querySelector('details'),null);
   document.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(view.revision(),'two');assert.equal(document.querySelector('details'),null);
+  assert.equal(document.querySelector('.notice').hidden,false);
+  assert.equal(document.querySelector('.notice').classList.contains('alert-ok'),true);
   assert.match(document.querySelector('.notice').textContent,/Saved/);dom.window.close();
 });
