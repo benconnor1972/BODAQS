@@ -50,8 +50,9 @@ async function refreshState() {
     const current=await api.read('/api/ui/state');
     if(!compatible(current))throw new Error('This bundle is incompatible with the logger. Open UI recovery to select a compatible bundle.');
     state=current;connected=true;
-    document.querySelector('#name').textContent=`BODAQS: ${state.logger_name}`;
-    document.querySelector('#network').textContent=`${state.ssid||'No network'} · ${state.ip||'—'} · Firmware ${state.firmware_version}`;
+    document.querySelector('#name').textContent=`BODAQS data logger: ${state.logger_name}`;
+    const mode=state.wifi_mode==='access_point'?'Access point':'Station';
+    document.querySelector('#network').textContent=`Network: ${mode} / ${state.ssid||'not connected'}   IP: ${state.ip||'-'}`;
     const notes=[];
     if(!state.storage_local)notes.push('SD access is unavailable or owned by USB.');
     if(!state.configuration_mutable)notes.push(state.configuration_blocker||'Configuration is locked. Exit upload mode or stop recording to edit.');

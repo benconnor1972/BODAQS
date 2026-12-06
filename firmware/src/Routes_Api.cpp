@@ -980,6 +980,47 @@ static void addSensorParamsJson_(JsonObject obj, const SensorSpec& sp) {
   }
 }
 
+static String sensorInputLabel_(const SensorSpec& spec) {
+  const auto assignment = sensorAssignment(spec, board::gBoard);
+  if (assignment.provider.kind == SensorProviderKind::CanNode) {
+    String label = String(F("CAN node ")) + String((int)assignment.provider.index) + F(" / ");
+    if (assignment.kind == SensorAssignment::Kind::NodeImu) return label + F("On-node IMU");
+    if (assignment.kind == SensorAssignment::Kind::NodeAnalog)
+      return label + F("Analogue input ") + String((int)assignment.input);
+    if (assignment.kind == SensorAssignment::Kind::NodeI2C)
+      return label + F("External I2C port ") + String((int)assignment.input);
+    return label + F("Unassigned");
+  }
+  if (assignment.kind == SensorAssignment::Kind::I2C) {
+    char label[24];
+    snprintf(label, sizeof(label), "I2C%d [0x%02X]", assignment.bus, assignment.input);
+    return String(label);
+  }
+  if (assignment.kind == SensorAssignment::Kind::Uart) {
+    return String(F("UART")) + String((int)assignment.bus);
+  }
+  if (spec.type == SensorType::AnalogPot || spec.type == SensorType::AS5600StringPotAnalog) {
+    long ain = -1;
+    if (spec.params.getInt("ain", ain) && ain >= 0) {
+      return String(F("AIN")) + String(ain);
+    }
+    // Older configurations can identify the input by GPIO rather than AIN.
+    if (assignment.kind == SensorAssignment::Kind::Gpio) {
+      if (board::gBoard) {
+        const auto& analog = board::gBoard->analog;
+        for (uint8_t i = 0; i < analog.count && i < board::BOARD_MAX_ANALOG_INPUTS; ++i) {
+          const auto& input = analog.inputs[i];
+          const int pin = input.source == board::AnalogSourceType::InternalGpio ? input.pin :
+              (input.source == board::AnalogSourceType::None ? analog.pins[i] : -1);
+          if (pin == assignment.input) return String(F("AIN")) + String((int)i);
+        }
+      }
+      return String(F("GPIO")) + String((int)assignment.input);
+    }
+  }
+  return F("Unassigned");
+}
+
 static void addSensorJson_(JsonObject obj, uint8_t index, const SensorSpec& sp, bool includeParams) {
   obj["index"] = index;
   obj["name"] = sp.name;
@@ -1004,6 +1045,9 @@ static void addSensorJson_(JsonObject obj, uint8_t index, const SensorSpec& sp, 
   sp.params.get("endpoint", endpoint);
   obj["provider"] = provider;
   obj["endpoint"] = endpoint;
+  obj["assignment_label"] = sensorInputLabel_(sp);
+  long outputMode = 0; sp.params.getInt("output_mode", outputMode);
+  obj["output_mode"] = loggerOutputModeName_(outputMode);
   if (SensorConfigEdit::isLegacyRemoteImu(sp)) {
     obj["assignment_state"] = "unresolved_legacy_remote_imu";
     obj["recording_eligible"] = false;

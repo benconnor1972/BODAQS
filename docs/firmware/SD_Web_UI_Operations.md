@@ -25,6 +25,22 @@ SD. The archive already contains its version directory; do not add another
 directory level. Return ownership to the logger and activate through recovery.
 No internet, frontend runtime, or package installation is needed for normal use.
 
+### UI parity correction (0.1.1)
+
+Bundle `0.1.1-087b899e9d` restores the stylesheet and page-shell conventions
+from `6a860fab`, including the palette, form spacing, table styling and shared
+Edit/Mute/Delete link appearance. The sensor list again includes its index,
+physical input and output columns. Local inputs retain AIN, GPIO fallback,
+I2C bus/address and UART labels; CAN inputs retain their node/endpoint labels.
+
+This correction also adds `assignment_label` and `output_mode` to firmware
+sensor JSON, including paginated summaries. Existing API fields are unchanged.
+Update the firmware as well as the bundle to obtain physical input labels;
+the original SD-UI firmware does not supply them. Rebuild this package with
+`--version 0.1.1`, install it alongside the previous bundle, and explicitly
+activate the new version through recovery. No sensor configuration migration
+is required.
+
 ## Recovery and interrupted installation
 
 `/recovery` is embedded and works without JavaScript or an executable bundle.

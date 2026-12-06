@@ -135,6 +135,26 @@ namespace CanMasterManager {void applyConfig(const LoggerConfig&) {}}
 int main() {
   ConfigManager::begin("loggercfg");
   {
+    // The list omits parameter bodies, but must retain physical input labels.
+    auto label=[](SensorSpec& spec) {
+      JsonDocument doc;addSensorJson_(doc.to<JsonObject>(),0,spec,false);
+      return String(doc["assignment_label"].as<const char*>());
+    };
+    ParamStore parameters{},legacyParameters{};
+    SensorSpec spec;spec.params.bind(&parameters);spec.type=SensorType::AnalogPot;spec.params.setInt("ain",2);
+    assert(label(spec)=="AIN2");
+    board::BoardProfile profile{};profile.analog.count=1;profile.analog.pins[0]=34;
+    board::gBoard=&profile;
+    SensorSpec legacy;legacy.params.bind(&legacyParameters);legacy.type=SensorType::AnalogPot;legacy.params.setInt("pin",34);
+    assert(label(legacy)=="AIN0");board::gBoard=nullptr;assert(label(legacy)=="GPIO34");
+    spec.type=SensorType::BMI270ImuI2C;assert(label(spec)=="I2C1 [0x68]");
+    spec.params.setInt("i2c_bus",0);spec.params.setInt("i2c_addr",0x69);assert(label(spec)=="I2C0 [0x69]");
+    spec.type=SensorType::DANF10NGps;spec.params.setInt("uart_port",1);assert(label(spec)=="UART1");
+    spec.params.set("provider","can:2");spec.params.set("endpoint","imu");assert(label(spec)=="CAN node 2 / On-node IMU");
+    spec.params.set("endpoint","ain:1");assert(label(spec)=="CAN node 2 / Analogue input 1");
+    spec.params.set("endpoint","i2c:0");assert(label(spec)=="CAN node 2 / External I2C port 0");
+  }
+  {
     WebServer srv;
     assert(ConfigManager::save(ConfigManager::get()));const String before=disk;
     for(const char* provider:{"local","can:-1","can:4","not-a-node"}) {

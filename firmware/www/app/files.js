@@ -24,7 +24,7 @@ export async function files(ctx,path='/') {
   }
   const actions=element('div',null,{class:'actions'}),selectionStatus=element('span');
   page.append(actions);
-  const tableHost=element('div');page.append(tableHost);
+  const tableHost=element('div',null,{class:'table-scroll'});page.append(tableHost);
   const paging=element('div',null,{class:'actions'});page.append(paging);
   const selected=()=>ctx.selection.paths;
   const refreshSelection=()=>selectionStatus.textContent=`${selected().length}/40 files selected`;
@@ -75,7 +75,8 @@ export async function files(ctx,path='/') {
   const folder=section(folderForm,'New folder'),folderName=field(folder,'Folder name','');folderForm.append(element('button','Create folder',{type:'submit'}));
   function renderTable() {
     const table=element('table'),header=element('tr');
-    for(const title of ['Select','Name','Size','Actions'])header.append(element('th',title));table.append(header);
+    for(const title of ['Select','Name','Size','Actions'])header.append(element('th',title));
+    const heading=element('thead'),body=element('tbody');heading.append(header);table.append(heading,body);
     for(const entry of listing.entries) {
       const row=element('tr'),choose=element('td');
       if(!entry.directory&&!entry.protected) {
@@ -91,7 +92,7 @@ export async function files(ctx,path='/') {
         if(confirm(`Remove empty folder ${entry.name}?`))ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'rmdir',path:entry.path},null,'POST'),()=>load(0));
       },'danger'));
       else operations.append(element('a','Download',{href:`/download?path=${encodeURIComponent(entry.path)}`,download:entry.name}));
-      row.append(choose,name,element('td',entry.directory?'—':`${entry.size.toLocaleString()} B`),operations);table.append(row);
+      row.append(choose,name,element('td',entry.directory?'—':`${entry.size.toLocaleString()} B`),operations);body.append(row);
     }
     tableHost.replaceChildren(table);refreshSelection();
     paging.replaceChildren(button('First page',()=>load(0).catch(ctx.error)),element('span',`${offset+1}–${Math.min(offset+40,listing.total)} of ${listing.total}`));

@@ -32,7 +32,7 @@ def main():
         "static bool parseSensorTypeKey_(", "static const char* loggerOutputModeName_(",
         "static long parseLoggerOutputMode_(", "static void addSensorParamsJson_(",
         "static void addControlApplyJson_(", "static void addImuConfigurationJson_(",
-        "static void addSensorJson_(", "static bool readSensorIndexArg_(",
+        "static String sensorInputLabel_(", "static void addSensorJson_(", "static bool readSensorIndexArg_(",
         "static void handleSensorGet_(", "static void seedSensorDefaults_(",
         "static bool commitSensorEdit_(", "static bool applySensorJson_(", "static void handleSensorPut_(",
         "static void handleSensorPost_(", "static void handleSensorDelete_(",

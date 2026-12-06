@@ -106,8 +106,34 @@ respectively.
 
 ## Physical acceptance still pending
 
+### UI parity correction following device feedback
+
+The initial device session exposed appearance and sensor-list parity regressions.
+The correction reuses the complete baseline stylesheet with small adapters for
+browser-rendered fields and status messages, restores sensor-list columns and
+action classes, and exposes the baseline physical-input formatter through
+additive sensor JSON fields. CAN-specific assignment wording is preserved.
+
+All 13 browser tests pass, including the new local/CAN assignment and action
+parity regression. The production sensor API fixture passes AIN, legacy
+GPIO-to-AIN mapping, GPIO fallback, default/overridden I2C bus/address, UART and
+CAN endpoint cases. Configuration migration and bundle packaging checks pass.
+A headless Edge desktop preview with mock sensor data was visually inspected;
+this does not establish live device or mobile-browser behavior.
+
+All three targets compile after the correction. Application flash/static RAM:
+A8 1,995,369/198,196 bytes; S3 Mini RC3 2,024,549/207,324 bytes; Thing Plus S3
+2,039,637/271,096 bytes. The A8 still saves 117,184 flash bytes (114.4 KiB)
+against `6a860fab`; static RAM is unchanged from the initial SD-UI implementation.
+Bundle `0.1.1-087b899e9d` builds and verifies. These corrected artifacts have not
+yet been installed on the logger.
+
+### Remaining physical gates
+
 This is an implemented and host-tested change, not a hardware-qualified release.
-GitHub #249 remains open. No device was flashed during implementation.
+GitHub #249 remains open. The initial firmware was subsequently flashed to the
+user-confirmed A8 v1.1 logger; esptool verified bootloader, partition table and
+application hashes. That write verification does not close these gates.
 
 - Establish baseline and final internal/DMA/PSRAM heap and task-stack margins.
   Require no equivalent-workload regression or progressive deterioration and

@@ -3,8 +3,9 @@ import {element,button,field,read,section,details,form} from './dom.js';
 export async function sensors(ctx) {
   const page=ctx.mount('Sensors');
   const table=element('table'),head=element('tr');
-  for(const title of ['Name','Type','Assignment','State','Actions'])head.append(element('th',title));
-  table.append(head);page.append(table);
+  for(const title of ['#','Name','Type','Input','State','Output','Actions'])head.append(element('th',title));
+  const heading=element('thead'),body=element('tbody');heading.append(head);
+  table.append(heading,body);const tableHost=element('div',null,{class:'table-scroll'});tableHost.append(table);page.append(tableHost);
   let revision=ctx.state.configuration_revision;
   const rows=[];
   for(let offset=0;offset<ctx.state.sensor_count;offset++) {
@@ -14,12 +15,13 @@ export async function sensors(ctx) {
     revision=response.configuration_revision;
     const sensor=response.sensors[0];if(!sensor)continue;rows.push(sensor);
     const row=element('tr');
-    for(const text of [sensor.name,sensor.type_label,`${sensor.provider} / ${sensor.endpoint||'default'}`,sensor.muted?'Muted':'Active'])row.append(element('td',text));
-    const actions=element('td');actions.append(element('a','Edit',{href:`#sensor/${sensor.index}`}),document.createTextNode(' '));
-    actions.append(button(sensor.muted?'Unmute':'Mute',()=>ctx.mutate(()=>ctx.api.write(`/api/ui/sensor?id=${sensor.index}`,{muted:!sensor.muted},revision),()=>ctx.reload())));
+    const output=sensor.type==='bmi270_imu_i2c'?'native streams':sensor.output_mode??'RAW';
+    for(const text of [sensor.index,sensor.name,sensor.type_label,sensor.assignment_label??'Assignment unavailable',sensor.muted?'muted':'active',output])row.append(element('td',text));
+    const actions=element('td',null,{class:'sensor-list-actions'});actions.append(element('a','Edit',{href:`#sensor/${sensor.index}`,class:'sensor-list-action'}),document.createTextNode(' '));
+    actions.append(button(sensor.muted?'Unmute':'Mute',()=>ctx.mutate(()=>ctx.api.write(`/api/ui/sensor?id=${sensor.index}`,{muted:!sensor.muted},revision),()=>ctx.reload()),'sensor-list-action'),document.createTextNode(' '));
     actions.append(button('Delete',()=>{
       if(confirm(`Delete sensor ${sensor.name}?`))ctx.mutate(()=>ctx.api.write(`/api/v1/sensor?id=${sensor.index}`,undefined,revision,'DELETE'),()=>ctx.reload());
-    },'danger'));row.append(actions);table.append(row);
+    },'sensor-list-action'));row.append(actions);body.append(row);
   }
   const editor=form(page,async()=>{
     const data={type:read(type),name:read(name),provider:read(provider),endpoint:read(endpoint)};

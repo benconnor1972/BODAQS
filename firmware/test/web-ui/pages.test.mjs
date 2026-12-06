@@ -57,7 +57,27 @@ test('sensor names render as text rather than executable markup',async()=>{
   const {ctx,dom}=context(api,{sensor_count:1,configuration_revision:'one',sensor_types:[{type:'analog_pot',label:'Pot'}]});
   await sensors(ctx);
   assert.equal(document.querySelectorAll('script').length,0);
-  assert.match(document.querySelector('td').textContent,/<script>/);
+  assert.match(document.querySelectorAll('td')[1].textContent,/<script>/);
+  dom.window.close();
+});
+
+test('sensor list preserves local assignments, output columns and matching action appearance',async()=>{
+  const assignments=['AIN2','I2C1 [0x68]','UART1','GPIO34','CAN node 2 / On-node IMU'];
+  const api={read:async path=>{
+    const index=Number(new URL(path,'http://logger.local').searchParams.get('offset'));
+    return {configuration_revision:'one',sensors:[{index,name:`Sensor ${index}`,type:'analog_pot',type_label:'Pot',provider:index===4?'can:2':'local',endpoint:index===4?'imu':'',assignment_label:assignments[index],output_mode:'RAW',muted:false}]};
+  }};
+  const {ctx,dom}=context(api,{sensor_count:5,configuration_revision:'one',sensor_types:[]});
+  await sensors(ctx);
+  assert.deepEqual([...document.querySelectorAll('th')].map(node=>node.textContent),['#','Name','Type','Input','State','Output','Actions']);
+  const rows=[...document.querySelectorAll('tbody tr')];
+  assert.deepEqual(rows.map(row=>row.cells[3].textContent),assignments);
+  assert.equal(rows[0].cells[5].textContent,'RAW');
+  for(const row of rows) {
+    const actions=[...row.cells[6].querySelectorAll('a,button')];
+    assert.deepEqual(actions.map(node=>node.textContent),['Edit','Mute','Delete']);
+    assert.ok(actions.every(node=>node.classList.contains('sensor-list-action')));
+  }
   dom.window.close();
 });
 
