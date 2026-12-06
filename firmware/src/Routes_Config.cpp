@@ -888,7 +888,7 @@ static void emitSensorEditor_(ChunkedHtmlResponse& html,
   emitAnalogInputRow_(html, idx, sp, defs, defCount, locked);
 
   String mutedField = String("s") + idx + ".muted";
-  html += F("<div class='row'><label>Muted by default</label><input type='hidden' name='");
+  html += F("<div class='row'><label>Muted</label><input type='hidden' name='");
   html += mutedField;
   html += F("' value='false'><input type='checkbox' name='");
   html += mutedField;
@@ -1025,6 +1025,42 @@ static void emitSensorEditor_(ChunkedHtmlResponse& html,
   if (locked) html += F(" disabled");
   html += F(">Delete this sensor</button><small>Removes the sensor from logger config only.</small></div>");
   html += F("</fieldset>");
+}
+
+// List actions carry the displayed identity so stale slot indices cannot target
+// a different sensor after another tab deletes or renames an earlier entry.
+static bool readSensorActionIndex_(WebServer& srv, const char* field, uint8_t& index) {
+  const String text = srv.arg(field);
+  if (!text.length() || text.length() > 2) {
+    srv.send(400, F("text/plain"), F("Invalid sensor index")); return false;
+  }
+  for (size_t i = 0; i < text.length(); ++i) {
+    if (!isdigit((unsigned char)text[i])) {
+      srv.send(400, F("text/plain"), F("Invalid sensor index")); return false;
+    }
+  }
+  const int value = text.toInt();
+  SensorSpec spec;
+  if (value >= ConfigManager::sensorCount() ||
+      !ConfigManager::getSensorSpec((uint8_t)value, spec)) {
+    srv.send(400, F("text/plain"), F("Invalid sensor index")); return false;
+  }
+  if (srv.hasArg("expected_sensor_name") && srv.arg("expected_sensor_name") != String(spec.name)) {
+    srv.send(409, F("text/plain"), F("Sensor list changed. Reload the Sensors page and try again."));
+    return false;
+  }
+  index = (uint8_t)value;
+  return true;
+}
+
+static void sendSensorListSaved_(WebServer& srv) {
+  if (isHtmxRequest(srv)) {
+    srv.sendHeader(F("HX-Redirect"), F("/config/sensors?ok=1"));
+    HttpFileSender::sendText(srv, 200, F("text/html"), F(""), F("no-store"));
+    return;
+  }
+  srv.sendHeader("Location", "/config/sensors?ok=1");
+  srv.send(303, F("text/plain"), F("Sensor configuration saved"));
 }
 
 static void handleProductionMigrationWeb_(WebServer& srv) {
@@ -1404,7 +1440,22 @@ void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv) {
         else html += (mode == OutputMode::RAW) ? F("RAW") : F("LINEAR");
         html += F("</td><td><a href='/config/sensor?id=");
         html += String((int)i);
-        html += F("'>Edit</a></td></tr>");
+        html += F("'>Edit</a> <form method='POST' action='/config/sensors' style='display:inline'>");
+        html += F("<input type='hidden' name='expected_sensor_name' value='");
+        html += htmlEscape(String(sp.name));
+        html += F("'><input type='hidden' name='sensor_muted' value='");
+        html += sp.mutedDefault ? F("false") : F("true");
+        html += F("'><button type='submit' name='mute_sensor_idx' value='");
+        html += String((int)i);
+        html += F("'"); html += dis; html += F(">");
+        html += sp.mutedDefault ? F("Unmute") : F("Mute");
+        html += F("</button></form> <form method='POST' action='/config/sensors' style='display:inline'");
+        html += F(" onsubmit=\"return confirm('Delete this sensor and its saved configuration?');\">");
+        html += F("<input type='hidden' name='expected_sensor_name' value='");
+        html += htmlEscape(String(sp.name));
+        html += F("'><button type='submit' name='delete_sensor_idx' value='");
+        html += String((int)i);
+        html += F("'"); html += dis; html += F(">Delete</button></form></td></tr>");
       }
       html += F("</tbody></table>");
     }
@@ -1620,21 +1671,27 @@ void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv) {
       return;
     }
 
+    if (srv.hasArg("mute_sensor_idx")) {
+      uint8_t index;
+      if (!readSensorActionIndex_(srv, "mute_sensor_idx", index)) return;
+      bool muted;
+      if (!srv.hasArg("sensor_muted") || !ConfigManager::parseBool(srv.arg("sensor_muted"), muted)) {
+        srv.send(400, F("text/plain"), F("Invalid mute setting")); return;
+      }
+      tmp.sensors[index].mutedDefault = muted;
+      if (!commitSensorEdit_(srv, edit, tmp)) return;
+      sendSensorListSaved_(srv);
+      return;
+    }
+
     if (srv.hasArg("delete_sensor_idx")) {
-      const int idx = srv.arg("delete_sensor_idx").toInt();
-      if (idx < 0 || idx >= (int)ConfigManager::sensorCount()) {
-        srv.send(400, F("text/plain"), F("Invalid sensor index"));
-        return;
+      uint8_t index;
+      if (!readSensorActionIndex_(srv, "delete_sensor_idx", index)) return;
+      if (!ConfigManager::deleteSensorByIndex(index)) {
+        srv.send(500, F("text/plain"), F("Could not delete sensor")); return;
       }
-      if (!ConfigManager::deleteSensorByIndex((uint8_t)idx)) return;
       if (!commitSensorEdit_(srv, edit, ConfigManager::get())) return;
-      if (isHtmxRequest(srv)) {
-        srv.sendHeader(F("HX-Redirect"), F("/config/sensors?ok=1"));
-        HttpFileSender::sendText(srv, 200, F("text/html"), F(""), F("no-store"));
-        return;
-      }
-      srv.sendHeader("Location", "/config/sensors?ok=1");
-      srv.send(303, F("text/plain"), F("Sensor deleted"));
+      sendSensorListSaved_(srv);
       return;
     }
 

@@ -127,6 +127,7 @@ SensorConfigEdit::Result SensorConfigEdit::commit(
   }
   if (!prepareInstallationEdit_(config,error,capacity)) return Result::Invalid;
   if (!validateSensorEdit_(config, error, capacity)) return Result::Invalid;
+  const bool muteOnly = onlyMuteChanged_(config);
   if (!ConfigManager::save(config)) {
     snprintf(error, capacity, "Failed to save sensor configuration");
     return Result::SaveFailed;
@@ -134,13 +135,19 @@ SensorConfigEdit::Result SensorConfigEdit::commit(
   saved_ = true;
   if(deferRuntime) {
     applicationError_[0]='\0';
+    prepareDeferredApplication_(muteOnly);
     deferredState_=state_;state_=nullptr;
     deferredPending_.store(true,std::memory_order_release);
     return Result::Queued;
   }
+  if (muteOnly) {
+    if (applySavedMutes_()) return Result::Applied;
+    snprintf(error, capacity, "%s", applicationError_);
+    return Result::SavedNotApplied;
+  }
   const LoggerConfig& saved = ConfigManager::get();
   if (!SensorManager::rebuildFromConfig(saved, error, capacity)) return Result::SavedNotApplied;
-  restoreLocalRuntimeMutes_();
+  runtimeRebuilt_ = true;
   CanMasterManager::scheduleConfigurationReconciliation();
   const uint16_t rate = AnalogInputManager::configureFromConfig(saved, saved.sampleRateHz);
   StorageManager_setSampleRate(rate);

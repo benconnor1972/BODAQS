@@ -1,4 +1,4 @@
-"""Production configured-slot runtime mute: remote overlay and local behavior."""
+"""Configured-slot mute reporting: saved CAN/local state and sparse slots."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -40,29 +40,29 @@ int main(){
  specs[1].type=SensorType::AnalogPot;strcpy(specs[1].name,"local");specs[1].params.bind(&localParams);n=2;s_list[1]=&local;
  bool muted=true;assert(SensorManager::getMuted(0,muted)&&!muted);
  assert(SensorManager::activeCount()==2); // local plus remote endpoint
- assert(SensorManager::setMuted(0,true));assert(reconcile==1);
- assert(SensorManager::getMuted(0,muted)&&muted);assert(!specs[0].mutedDefault);
+ // Remote reporting comes directly from the persisted configuration.
+ specs[0].mutedDefault=true;
+ assert(SensorManager::getMuted(0,muted)&&muted);
  assert(SensorManager::activeCount()==1);
- locked=true;assert(!SensorManager::setMuted(0,false));assert(reconcile==1);
+ remote.set("mount_point","fork");remote.set("provider","can:2");
  assert(SensorManager::getMuted(0,muted)&&muted);
- assert(SensorManager::setMuted(1,true)&&local.muted());assert(reconcile==1);
- locked=false;assert(SensorManager::setMuted(0,false));assert(reconcile==2);
- assert(SensorManager::activeCount()==1); // remote-only setup used on bench
- // Unrelated metadata does not lose the runtime override. Assignment/default edits do.
- assert(SensorManager::setMuted(0,true));remote.set("mount_point","fork");
- assert(SensorManager::getMuted(0,muted)&&muted);
- remote.set("provider","can:2");assert(SensorManager::getMuted(0,muted)&&!muted);
- assert(SensorManager::setMuted(0,true));specs[0].mutedDefault=true;
- assert(SensorManager::getMuted(0,muted)&&muted);specs[0].mutedDefault=false;
+ specs[0].mutedDefault=false;
  assert(SensorManager::getMuted(0,muted)&&!muted);
- assert(!SensorManager::setMuted(9,true));
- puts("production remote/local runtime mute passed");
+ // Configured local slots also use saved state, including while application is pending.
+ specs[1].mutedDefault=true;local.mute=false;
+ assert(SensorManager::getMuted(1,muted)&&muted);
+ local.mute=true;assert(SensorManager::getMuted(1,muted)&&muted);
+ assert(SensorManager::activeCount()==1);
+ s_list[1]=nullptr;
+ assert(SensorManager::getMuted(1,muted)&&muted);
+ assert(!SensorManager::getMuted(9,muted));
+ puts("configured-slot local/CAN mute reporting passed");
 }
 '''
     overlay=source[source.index("  struct RemoteMuteOverride"):source.index("  int firstFree()")] if "  struct RemoteMuteOverride" in source else ""
     fixture=fixture.replace("// OVERLAY",overlay)
     fixture=fixture.replace("// METHODS","\n".join(definition(source, signature) for signature in (
-        "bool participates_(", "bool getMuted(", "bool setMuted(", "uint8_t activeCount(")))
+        "bool participates_(", "bool getMuted(", "uint8_t activeCount(")))
     with tempfile.TemporaryDirectory(prefix="bodaqs-mute-") as temp:
         cpp,exe=Path(temp)/"runtime.cpp",Path(temp)/"runtime.exe"
         cpp.write_text(fixture)

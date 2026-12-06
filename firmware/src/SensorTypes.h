@@ -23,6 +23,6 @@ enum class SensorType : uint8_t {
 struct SensorSpec {
   SensorType type         = SensorType::Unknown;
   char       name[16]     = "sensor";
-  bool       mutedDefault = false;
+  bool       mutedDefault = false; // Persistent mute; legacy member name, file key remains muted.
   ParamPack  params;     // key/value parameters for this sensor
 };

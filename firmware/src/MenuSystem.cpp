@@ -131,7 +131,16 @@ namespace {
     Health,
     About
   };
-  static inline uint8_t settingsItemCount_() { return 6; }
+  // Log format and recording membership remain configurable through the web UI.
+  static constexpr SettingsItem kSettingsItems[] = {
+    SettingsItem::WiFiMode,
+    SettingsItem::ResetTime,
+    SettingsItem::Health,
+    SettingsItem::About
+  };
+  static inline uint8_t settingsItemCount_() {
+    return sizeof(kSettingsItems) / sizeof(kSettingsItems[0]);
+  }
 
   static State   s_state       = State::Inactive;
   static uint8_t s_mainSel     = 0;
@@ -336,7 +345,7 @@ namespace {
     for (uint8_t row = 0; row < SETTINGS_VISIBLE_ROWS; ++row) {
       const uint8_t i = (uint8_t)(s_settingsTop + row);
       if (i >= N) break;
-      const String label = settingsItemLabel_(static_cast<SettingsItem>(i));
+      const String label = settingsItemLabel_(kSettingsItems[i]);
       String line = (i == s_settingsSel) ? "> " : "  ";
       line += label;
 
@@ -351,7 +360,7 @@ namespace {
   }
 
   static void openSettingsSelection_() {
-    switch (static_cast<SettingsItem>(s_settingsSel)) {
+    switch (kSettingsItems[s_settingsSel]) {
       case SettingsItem::WiFiMode: {
         s_swallowEnterRelease = true;
         guardEnterRight();
@@ -1481,8 +1490,13 @@ namespace {
     bool m = false;
     if (!SensorManager::getMuted(sel, m)) return;
     if (!SensorManager::setMuted(sel, !m)) {
+      if (ConfigManager::get().sensors[sel].mutedDefault == !m &&
+          SensorConfigEdit::applicationError()[0]) {
+        UI::toastModal("Saved; restart required", 2000, 1);
+        return;
+      }
       UI::toastModal(LoggingManager::configurationLocked()
-          ? "Recording locked\nStop, then retry" : "Mute unavailable", 2000, 1);
+          ? "Recording locked\nStop, then retry" : "Not saved; unavailable or SD failure", 2000, 1);
       return;
     }
 

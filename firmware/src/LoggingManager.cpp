@@ -671,7 +671,7 @@ void LoggingManager::refreshConfigurationStatus() {
   if (!s_cfg || phaseIs_(LifecycleState::Recording)) return;
   if(ConfigManager::migrationPending()) {
     s_configurationIssue=LoggingConfigIssue::InvalidConfig;
-    snprintf(s_configurationDetail,sizeof(s_configurationDetail),"Review and accept production configuration migration in Settings / Log format or web config");
+    snprintf(s_configurationDetail,sizeof(s_configurationDetail),"Review and accept production configuration migration in web config");
     return;
   }
   const String blocker=ConfigManager::configurationBlocker();

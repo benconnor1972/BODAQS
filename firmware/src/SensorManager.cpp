@@ -1,5 +1,6 @@
 #include "RecordingFeatures.h"
 #include "SensorManager.h"
+#include "SensorConfigEdit.h"
 #include "RecordingReadiness.h"
 #include "CanMasterManager.h"
 #include "LoggingManager.h"
@@ -39,7 +40,6 @@ namespace {
   Sensor*             s_list[MAX_SENSORS] = { nullptr };
   SensorAssignment    s_liveAssignment[MAX_SENSORS];
   SensorType          s_liveType[MAX_SENSORS] = {};
-  bool                s_liveMutedDefault[MAX_SENSORS] = {};
   bool                s_loggingStarted[MAX_SENSORS] = {};
   bool                s_loggingStopped[MAX_SENSORS] = {};
   bool                s_sessionParticipating[MAX_SENSORS] = {};
@@ -58,33 +58,6 @@ namespace {
   uint8_t s_samplingCount=0;
   uint16_t s_samplingColumns=0;
   bool s_samplingReady=false,s_samplingExcludeNative=false;
-
-  struct RemoteMuteOverride {
-    SensorAssignment assignment;
-    SensorType type = SensorType::Unknown;
-    char name[sizeof(SensorSpec::name)] = {};
-    bool valid = false, muted = false, savedDefault = false;
-  };
-  RemoteMuteOverride s_remoteMute[MAX_SENSORS];
-
-  // A temporary menu override survives unrelated rebuilds, but never follows a
-  // deleted/reassigned slot or overrides an explicit saved-default change.
-  bool remoteMuteSpec_(uint8_t index, SensorSpec& spec, RemoteMuteOverride*& overlay) {
-    if (index >= MAX_SENSORS) return false;
-    if (!ConfigManager::get().getSensorSpec(index, spec)) {
-      s_remoteMute[index].valid = false;
-      return false;
-    }
-    const auto assignment = sensorAssignment(spec, board::gBoard);
-    if (assignment.provider.kind != SensorProviderKind::CanNode) {
-      s_remoteMute[index].valid = false;
-      return false;
-    }
-    overlay = &s_remoteMute[index];
-    if (overlay->valid && (!(overlay->assignment == assignment) || overlay->type != spec.type ||
-        strcmp(overlay->name, spec.name) || overlay->savedDefault != spec.mutedDefault)) overlay->valid = false;
-    return true;
-  }
 
   int firstFree() {
     for (int i = 0; i < (int)MAX_SENSORS; ++i) if (!s_list[i]) return i;
@@ -143,13 +116,7 @@ namespace {
     return -1;
   }
 
-  bool configuredActive_(const SensorSpec& spec) {
-    const int i = liveIndex_(spec);
-    // Menu muting is a runtime override. A newly saved mute change wins until
-    // applied; unchanged saved defaults must not undo the menu override.
-    if (i >= 0 && spec.mutedDefault == s_liveMutedDefault[i]) return !s_list[i]->muted();
-    return !spec.mutedDefault;
-  }
+  bool configuredActive_(const SensorSpec& spec) { return !spec.mutedDefault; }
 
   void copyTimingText_(char* dst, size_t cap, const char* src) {
     if (!dst || cap == 0) return;
@@ -328,7 +295,6 @@ void begin(const LoggerConfig* cfg) {
   s_cfg = cfg;
   for (uint8_t i = 0; i < MAX_SENSORS; ++i) {
     s_list[i] = nullptr;
-    s_remoteMute[i].valid = false;
     s_loggingStarted[i] = false;
     s_loggingStopped[i] = false;
     s_sessionParticipating[i] = false;
@@ -348,10 +314,6 @@ void registerSensor(Sensor* s) {
 
 void buildSensorsFromConfig(const LoggerConfig& cfg) {
   SENS_LOGI("Starting buildSensorsFromConfig\n");
-  for (uint8_t i = 0; i < MAX_SENSORS; ++i) {
-    SensorSpec spec; RemoteMuteOverride* overlay = nullptr;
-    (void)remoteMuteSpec_(i, spec, overlay);
-  }
   const uint8_t n = cfg.sensorCount();
   if (n == 0) {
     UI::status("No sensors");
@@ -548,7 +510,6 @@ bool shutdownSensors(char* error, size_t errorCapacity) {
     s_list[i] = nullptr;
     s_liveAssignment[i] = SensorAssignment{};
     s_liveType[i] = SensorType::Unknown;
-    s_liveMutedDefault[i] = false;
     s_loggingStarted[i] = false;
     s_loggingStopped[i] = false;
     s_sessionParticipating[i] = false;
@@ -583,7 +544,6 @@ void noteLiveConfiguration(Sensor* sensor, const SensorSpec& spec) {
     if (s_list[i] != sensor) continue;
     s_liveType[i] = spec.type;
     s_liveAssignment[i] = sensorAssignment(spec, board::gBoard);
-    s_liveMutedDefault[i] = spec.mutedDefault;
     return;
   }
 }
@@ -1138,42 +1098,21 @@ Sensor* get(uint8_t i) {
 Sensor* at(uint8_t i) { return get(i); }
 
 bool getMuted(uint8_t index, bool& outMuted) {
-  SensorSpec spec; RemoteMuteOverride* overlay = nullptr;
-  if (remoteMuteSpec_(index, spec, overlay)) {
-    outMuted = overlay->valid ? overlay->muted : spec.mutedDefault;
-    return true;
-  }
-  if (index >= MAX_SENSORS || !s_list[index]) return false;
-  outMuted = s_list[index]->muted();
+  SensorSpec spec;
+  if (!ConfigManager::get().getSensorSpec(index, spec)) return false;
+  outMuted = spec.mutedDefault;
   return true;
 }
 
 bool setMuted(uint8_t index, bool muted) {
-#if BODAQS_PRODUCTION_RECORDING
-  if(!ConfigManager::configurationMutable()) return false;
-#endif
-#if BODAQS_RAW_COUNT_RECORDING
-  // This diagnostic records a frozen two-column raw layout. Reject mutation
-  // before any saved/default/overlay state changes, including local mute.
-  if(LoggingManager::configurationLocked())return false;
-#endif
-  // Admission precedes even overlay identity invalidation: rejected edits have
-  // no deferred state and do not touch the saved ParamPack or desired plan.
-  SensorSpec spec;
-  const bool configured = index < MAX_SENSORS && ConfigManager::get().getSensorSpec(index, spec);
-  const auto assignment = sensorAssignment(spec, board::gBoard);
-  if (configured && assignment.provider.kind == SensorProviderKind::CanNode) {
-    if (LoggingManager::configurationLocked()) return false;
-    auto& overlay = s_remoteMute[index];
-    overlay.assignment = assignment; overlay.type = spec.type;
-    snprintf(overlay.name, sizeof(overlay.name), "%s", spec.name);
-    overlay.savedDefault = spec.mutedDefault; overlay.muted = muted; overlay.valid = true;
-    CanMasterManager::scheduleConfigurationReconciliation();
-    return true;
-  }
-  if (index >= MAX_SENSORS || !s_list[index]) return false;
-  s_list[index]->setMuted(muted);
-  return true;
+  if (!ConfigManager::configurationMutable()) return false;
+  SensorConfigEdit edit;
+  if (!edit.ready()) return false;
+  LoggerConfig updated = ConfigManager::get();
+  if (index >= updated.sensorCount()) return false;
+  updated.sensors[index].mutedDefault = muted;
+  char error[160] = {};
+  return edit.commit(updated, error, sizeof(error)) == SensorConfigEdit::Result::Applied;
 }
 
 bool gpsStatus(SensorGpsStatus& out) {
@@ -1210,9 +1149,10 @@ uint8_t activeCount() {
     if (participates_(i)) { ++active; continue; }
     // Remote endpoints have no local Sensor instance. Count their unmuted
     // assignments for the HUD; this count is not proof of sample delivery.
-    SensorSpec spec; RemoteMuteOverride* overlay = nullptr;
-    if (remoteMuteSpec_(i, spec, overlay) &&
-        !(overlay->valid ? overlay->muted : spec.mutedDefault)) ++active;
+    SensorSpec spec;
+    if (ConfigManager::get().getSensorSpec(i, spec) &&
+        sensorAssignment(spec, board::gBoard).provider.kind == SensorProviderKind::CanNode &&
+        !spec.mutedDefault) ++active;
   }
   return active;
 }

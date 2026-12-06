@@ -22,6 +22,7 @@ public:
   static bool migrateLegacyRemoteImu(SensorSpec& spec, const char* type,
       const char* profile, char* error, size_t capacity);
   bool ready() const { return state_ != nullptr; }
+  bool runtimeRebuilt() const { return runtimeRebuilt_; }
   Result commit(const LoggerConfig& config, char* error, size_t capacity, bool deferRuntime = false);
   static bool applicationPending();
   static const char* applicationError();
@@ -29,13 +30,15 @@ public:
   static void serviceApplication();
 private:
   bool prepareInstallationEdit_(const LoggerConfig&, char*, size_t);
-  void restoreLocalRuntimeMutes_();
+  bool onlyMuteChanged_(const LoggerConfig&) const;
+  void prepareDeferredApplication_(bool muteOnly);
+  static bool applySavedMutes_();
   struct State;
   static State* deferredState_;
   static std::atomic<bool> deferredPending_;
   static char applicationError_[160];
   static void finishApplication_(const char* error);
-  static void restoreRuntimeMutes_(const State& state);
   State* state_ = nullptr;
   bool saved_ = false;
+  bool runtimeRebuilt_ = false;
 };

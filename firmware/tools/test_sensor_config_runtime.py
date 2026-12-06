@@ -23,6 +23,8 @@ def main():
     fixture = (root / "test/sensor_config_runtime_fixture.cpp").read_text(encoding="utf-8")
     fixture = fixture.replace("// PRODUCTION_CONFIG", without_includes((root / "src/ConfigManager.cpp").read_text(encoding="utf-8")))
     fixture = fixture.replace("// PRODUCTION_EDIT", without_includes((root / "src/SensorConfigEdit.cpp").read_text(encoding="utf-8")))
+    manager = (root / "src/SensorManager.cpp").read_text(encoding="utf-8")
+    fixture = fixture.replace("// PRODUCTION_MUTE", "\n".join(definition(manager, sig) for sig in ("bool getMuted(", "bool setMuted(")))
     routes = (root / "src/Routes_Api.cpp").read_text(encoding="utf-8")
     fixture = fixture.replace("// PRODUCTION_API", "\n".join(definition(routes, sig) for sig in (
         "constexpr bool productionRecordingBuild_(",
@@ -41,6 +43,7 @@ def main():
     body = web[start:end].replace("commitSensorEdit_(", "web::commitSensorEdit_(").replace("parseLoggerOutputMode_(", "web::parseLoggerOutputMode_(").replace("rejectConfigEditLocked_(", "web::rejectConfigEditLocked_(")
     fixture = fixture.replace("// PRODUCTION_WEB", "namespace web {\n" + "\n".join(
         definition(web, sig) for sig in (
+            "static bool readSensorActionIndex_(", "static void sendSensorListSaved_(",
             "static bool configEditLocked_(", "static bool rejectConfigEditLocked_(",
             "static bool commitSensorEdit_(", "static OutputMode loggerSupportedOutputMode_(",
             "static OutputMode parseLoggerOutputMode_(", "static const char* defaultNamePrefix_(",

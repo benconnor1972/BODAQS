@@ -564,7 +564,9 @@ Remote mute changes are rejected during recording with a clear recording-lock
 explanation. Do not queue hidden changes for later. Idle-time remote mute
 changes reconcile the node's explicit enabled/disabled configuration through
 the shared path; muted sensors still own their endpoints. Preserve existing
-local runtime mute behavior.
+local mute behavior through the shared persistent `sensorN.muted` setting.
+On-device and web changes save before application; failed saves retain the old
+state. Mute-only changes do not rebuild unrelated local sensors.
 
 ## 11. Review and implementation gates
 

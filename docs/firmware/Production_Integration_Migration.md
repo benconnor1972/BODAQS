@@ -14,9 +14,9 @@ preserves unchanged lines and unknown sensor type tokens, recognizes keys
 case-insensitively with the loader's final duplicate taking precedence, changes legacy formats
 to `bodaqs_multi_stream_binary`, explicitly retires POLY/LUT and output transform
 selection, records revision 1, and defaults membership to strict only when no
-explicit prior `recording_best_effort` exists. Web/API and the paged physical
-Settings / Log format review use the same ordered changes and source revision.
-The physical control requires review through the last page before acceptance.
+explicit prior `recording_best_effort` exists. Web/API migration review uses
+the same ordered changes and source revision. Review and acceptance are available
+through the web UI/API; Log format is no longer exposed in the on-device menu.
 
 Until acceptance, ordinary configuration, parameter and calibration writes are
 blocked, along with START. Acceptance verifies the source is unchanged, saves and

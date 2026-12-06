@@ -6,7 +6,7 @@ a qualification profile, and successful resource reservation are separate facts.
 Reconciliation does not establish capacity or reserve memory.
 
 `recording_best_effort` defaults to false. Strict START requires every currently
-requested participant. Runtime mute overrides are part of the requested selection;
+requested participant. Saved sensor mute settings determine the requested selection;
 configuration slots remain stable even when earlier slots are CAN assignments or
 absent devices. Best-effort mode may exclude unavailable participants, with their
 identities and reasons recorded. Unsupported or ambiguous configuration still

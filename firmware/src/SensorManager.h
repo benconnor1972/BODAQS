@@ -70,8 +70,8 @@ namespace SensorManager {
   Sensor* get(uint8_t i);
 
   // per-sensor state
-  bool getMuted(uint8_t index, bool& outMuted); // false if out of range
-  bool setMuted(uint8_t index, bool muted);     // false if out of range
+  bool getMuted(uint8_t index, bool& outMuted); // Saved mute; false if out of range.
+  bool setMuted(uint8_t index, bool muted); // Persist then apply; false on lock/save failure.
 
   // CSV / sampling
   uint16_t dynamicColumnCount(bool excludeBdqV2NativeStreams = false);

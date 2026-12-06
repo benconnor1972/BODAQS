@@ -25,6 +25,7 @@
 #include "BoardSelect.h"
 #include "SensorRegistry.h"
 #include "SensorManager.h"
+#include "Sensor.h"
 #include "SensorAssignment.h"
 #include "UploadAckIndex.h"
 #include "UploadModeManager.h"
@@ -982,7 +983,8 @@ static void addSensorJson_(JsonObject obj, uint8_t index, const SensorSpec& sp, 
   obj["type_label"] = SensorRegistry::typeLabel(sp.type);
   obj["muted"] = sp.mutedDefault;
   bool runtimeMuted = sp.mutedDefault;
-  (void)SensorManager::getMuted(index, runtimeMuted);
+  Sensor* live = SensorManager::getConfiguredSensor(index);
+  if (live) runtimeMuted = live->muted();
   obj["runtime_muted"] = runtimeMuted;
 #if BODAQS_PRODUCTION_RECORDING
   const auto membership=recordingReadiness_();
@@ -1461,7 +1463,7 @@ static void handleSensorPut_(WebServer& srv) {
   addEnvelope_(doc, "bodaqs.logger.sensor");
   doc["restart_recommended"] = false;
   doc["saved"] = true;
-  doc["runtime_rebuilt"] = true;
+  doc["runtime_rebuilt"] = edit.runtimeRebuilt();
   JsonObject sensor = doc["sensor"].to<JsonObject>();
   addSensorJson_(sensor, idx, sp, true);
   sendJson_(srv, 200, doc);
@@ -1501,7 +1503,7 @@ static void handleSensorPost_(WebServer& srv) {
   addEnvelope_(doc, "bodaqs.logger.sensor");
   doc["restart_recommended"] = false;
   doc["saved"] = true;
-  doc["runtime_rebuilt"] = true;
+  doc["runtime_rebuilt"] = edit.runtimeRebuilt();
   JsonObject sensor = doc["sensor"].to<JsonObject>();
   addSensorJson_(sensor, idx, sp, true);
   sendJson_(srv, 201, doc);
@@ -1524,7 +1526,7 @@ static void handleSensorDelete_(WebServer& srv) {
   doc["deleted_index"] = idx;
   doc["restart_recommended"] = false;
   doc["saved"] = true;
-  doc["runtime_rebuilt"] = true;
+  doc["runtime_rebuilt"] = edit.runtimeRebuilt();
   sendJson_(srv, 200, doc);
 }
 

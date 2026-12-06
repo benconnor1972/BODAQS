@@ -458,14 +458,15 @@ upload, sensor, calibration, and settings workflows.
 - **Open/Close**: short‑press Enter to open, long‑press Enter to close (or via left/back).
 - **Auto‑close** after inactivity (default 15 s; `setIdleCloseMs(ms)`).
 - **States**: `Inactive` → `Main`; `Settings` groups lower-frequency
-  configuration and device actions (`WiFi mode`, `Log format`, `Reset time`,
-  `Restart`, `About`).
+  configuration and device actions (`WiFi mode`, `Reset time`, `Health`,
+  `About`). Log format and recording membership are omitted from the on-device
+  menu; configuration migration review remains available through the web UI.
 - **Navigation**:
   - From **Main**: Right/Enter opens the selected item, including the
     `Settings` submenu.
   - In **Settings**: Up/Down selects settings; Right/Enter opens or runs the
     selected setting.
-  - In **SensorsList**: Up/Down to move selection, Right/Enter toggles mute for the selected sensor via `SensorManager::getMuted/setMuted`.
+  - In **SensorsList**: Up/Down to move selection, Right/Enter saves and applies mute for the selected sensor via `SensorManager::getMuted/setMuted`. Mutes persist across restarts; failed saves leave the previous state intact. Mute-only edits update acquisition scheduling without rebuilding unrelated sensors.
   - Left goes back; closing returns the OLED to `DisplayManager` by calling `UI::setModal(false)` internally.
 
 **Notes**

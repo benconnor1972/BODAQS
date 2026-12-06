@@ -27,7 +27,8 @@ LoggerConfig g_cfg;
 namespace board { const BoardProfile* gBoard = nullptr; }
 String disk;
 bool saveOk = true, recording = false, starting = false, upload = false;
-int rebuilds = 0, sensorInitializations = 0;
+int rebuilds = 0, sensorInitializations = 0, reconciliations = 0, analogConfigurations = 0;
+bool rejectMute = false;
 bool StorageManager_loadTextFile(const char*, String& out) { out = disk; return true; }
 bool StorageManager_saveTextFile(const char*, const String& text) { if (!saveOk) return false; disk = text; return true; }
 namespace SensorRegistry {
@@ -52,7 +53,7 @@ const Diagnostics& diagnostics() { return controlDiagnostics; }
 bool configurationReconciled(uint8_t) { return false; }
 const char* configurationPreparationState(uint8_t) { return "unavailable"; }
 uint32_t configurationReadinessBlockers(uint8_t) { return 0; }
-void scheduleConfigurationReconciliation() {}
+void scheduleConfigurationReconciliation() { ++reconciliations; }
 }
 namespace RemoteImuRecording { const ImuAdmission::Report& admission() {static ImuAdmission::Report report;return report;} }
 namespace LoggingManager { bool isRunning() { return recording; } bool isStarting() { return starting; } bool configurationLocked() { return recording || starting || SensorConfigEdit::applicationPending(); } void refreshConfigurationStatus() {} }
@@ -62,11 +63,12 @@ struct Sensor {
   const char* name() const { return "front"; }
   bool muted() const { return mute; }
   void begin() { ++sensorInitializations; }
-  void setMuted(bool value) { mute = value; }
+  void setMuted(bool value) { if (!rejectMute) mute = value; }
 } live;
 namespace SensorManager {
 uint8_t count() { return 1; }
-bool getMuted(uint8_t, bool& out) { out=live.muted(); return true; }
+Sensor* getConfiguredSensor(uint8_t);
+// PRODUCTION_MUTE
 Sensor* get(uint8_t index) { return index == 0 ? &live : nullptr; }
 bool rebuildOk = true;
 bool rebuildFromConfig(const LoggerConfig& cfg, char*, size_t) { ++rebuilds; live.mute = cfg.sensors[0].mutedDefault; return rebuildOk; }
@@ -82,7 +84,7 @@ enum class DiscoveryReason { ConfigurationChanged };
 void discoverHardware(DiscoveryReason) {}
 
 }
-namespace AnalogInputManager { uint16_t configureFromConfig(const LoggerConfig&, uint16_t hz) { return hz; } }
+namespace AnalogInputManager { uint16_t configureFromConfig(const LoggerConfig&, uint16_t hz) { ++analogConfigurations; return hz; } }
 void StorageManager_setSampleRate(uint16_t) {}
 class BMI270ImuSensor { public: static bool validateSpec(const SensorSpec&, char*, size_t) { return true; } };
 // PRODUCTION_CONFIG
@@ -311,17 +313,47 @@ int main() {
     assert(edit.commit(ConfigManager::get(), error, sizeof(error)) == SensorConfigEdit::Result::Applied);
   }
   assert(rebuilds == 1);
-  assert(live.muted());
+  assert(!live.muted()); // Saved mute is authoritative after unrelated edits.
   assert(disk.indexOf("sensor0.pin=2") >= 0);
+  // Menu uses the same production persistence and targeted application path.
+  const int beforeMuteRebuilds = rebuilds;
+  const int beforeMuteInitializations = sensorInitializations;
+  assert(SensorManager::setMuted(0, true));
+  assert(live.muted() && ConfigManager::get().sensors[0].mutedDefault);
+  SensorSpec savedMute; assert(ConfigManager::getSensorSpec(0, savedMute) && savedMute.mutedDefault);
+  assert(disk.indexOf("sensor0.muted=true") >= 0);
+  assert(ConfigManager::reload()); // Simulated reboot reads the persisted state.
+  assert(ConfigManager::get().sensors[0].mutedDefault);
+  assert(SensorManager::setMuted(0, false));
+  assert(!live.muted() && !ConfigManager::get().sensors[0].mutedDefault);
+  const String beforeFailedMute = disk;
+  saveOk = false;
+  assert(!SensorManager::setMuted(0, true));
+  assert(!live.muted() && !ConfigManager::get().sensors[0].mutedDefault && disk == beforeFailedMute);
+  saveOk = true;
+  for (bool* guard : {&recording, &starting, &upload}) {
+    *guard = true;
+    assert(!SensorManager::setMuted(0, true));
+    assert(!live.muted() && disk == beforeFailedMute);
+    *guard = false;
+  }
+  ImuInstallation::captureBusy.store(true);
+  assert(!SensorManager::setMuted(0, true));
+  ImuInstallation::captureBusy.store(false);
+  assert(!SensorManager::setMuted(MAX_SENSORS, true));
+  assert(rebuilds == beforeMuteRebuilds && sensorInitializations == beforeMuteInitializations);
   WebServer srv;
   mockSetArg("id", "0");
   live.mute = false;
   mockSetArg("plain", R"({"muted":true})");
   handleSensorPut_(srv);
   assert(mockLastStatus == 200 && live.muted());
+  { JsonDocument reply; assert(!deserializeJson(reply,mockLastBody.c_str()));
+    assert(reply["saved"]==true && reply["runtime_rebuilt"]==false); }
   mockSetArg("plain", R"({"muted":false})");
   handleSensorPut_(srv);
   assert(mockLastStatus == 200 && !live.muted());
+  assert(rebuilds == beforeMuteRebuilds && sensorInitializations == beforeMuteInitializations);
   mockSetArg("plain", R"({"params":{"pin":3,"provider":"can:2","endpoint":"ain:0","custom_field":"retained"}})");
   handleSensorPut_(srv);
   assert(mockLastStatus == 200);
@@ -487,5 +519,98 @@ int main() {
     assert(edit.commit(config,error,sizeof error)==SensorConfigEdit::Result::Applied);
   }
   assert(ConfigManager::getSensorSpec(0,survivor));assert(!CanImuInstallation::current(survivor,42,1));
-  puts("web/JSON edits, reply-before-apply, pending interlocks, apply failure/repair, mute preservation and recording guards pass");
+  // Remote menu mutes persist without constructing a local sensor or rebuilding GPS.
+  ConfigManager::begin("loggercfg");
+  assert(ConfigManager::appendSensor(SensorType::AnalogPot,"front"));
+  assert(ConfigManager::appendSensor(SensorType::LSM6DSO32XImu,"remote"));
+  SensorSpec remote; assert(ConfigManager::getSensorSpec(1,remote));
+  remote.params.set("provider","can:1"); remote.params.set("endpoint","imu");
+  remote.params.set("profile","imu6_3333_32g_2000dps_v1");
+  assert(ConfigManager::save(ConfigManager::get()));
+  const int remoteRebuilds = rebuilds, remoteInitializations = sensorInitializations;
+  const int remoteReconciliations = reconciliations, remoteAnalog = analogConfigurations;
+  assert(SensorManager::setMuted(1,true));
+  bool muted=false; assert(SensorManager::getMuted(1,muted) && muted);
+  assert(ConfigManager::getSensorSpec(1,remote) && remote.mutedDefault);
+  assert(disk.indexOf("sensor1.muted=true")>=0);
+  assert(reconciliations==remoteReconciliations+1 && analogConfigurations==remoteAnalog+1);
+  assert(ConfigManager::reload());
+  assert(SensorManager::getMuted(1,muted) && muted);
+  const String remoteDisk = disk; saveOk=false;
+  assert(!SensorManager::setMuted(1,false));
+  assert(disk==remoteDisk && SensorManager::getMuted(1,muted) && muted);
+  saveOk=true;
+  assert(SensorManager::setMuted(1,false));
+  assert(rebuilds==remoteRebuilds && sensorInitializations==remoteInitializations);
+  // Web replies before a mute-only job applies, and pending edits remain locked.
+  mockReset();mockSetArg("s0.muted","true");web::postRequest(srv);
+  assert(mockLastStatus==303 && SensorConfigEdit::applicationPending());
+  assert(!SensorManager::setMuted(1,true));
+  SensorConfigEdit::serviceApplication();
+  assert(!SensorConfigEdit::applicationPending() && live.muted());
+  assert(rebuilds==remoteRebuilds && sensorInitializations==remoteInitializations);
+  // Rejected live application stays saved and blocks recording until repair.
+  rejectMute=true;
+  assert(!SensorManager::setMuted(0,false));
+  assert(!ConfigManager::get().sensors[0].mutedDefault && live.muted());
+  assert(ConfigManager::configurationBlocker().indexOf("not applied")>=0);
+  mockReset(); mockSetArg("id","0"); handleSensorGet_(srv);
+  { JsonDocument reply; assert(!deserializeJson(reply,mockLastBody.c_str()));
+    assert(reply["sensor"]["muted"]==false && reply["sensor"]["runtime_muted"]==true); }
+  rejectMute=false;
+  assert(SensorManager::setMuted(0,false));
+  assert(!live.muted() && ConfigManager::configurationBlocker().length()==0);
+  // Sensors-list shortcuts use explicit saved state, not a retry-sensitive toggle.
+  const int listRebuilds = rebuilds;
+  const String listDisk = disk;
+  auto listMute = [&](const char* index, const char* value, const char* name) {
+    mockReset(); mockSetArg("mute_sensor_idx",index); mockSetArg("sensor_muted",value);
+    mockSetArg("expected_sensor_name",name); web::postRequest(srv);
+  };
+  for (const char* invalid : {"", "abc", "-1", "1x", "32", "999999999999999999999"}) {
+    listMute(invalid,"true","remote");
+    assert(mockLastStatus==400 && disk==listDisk && !SensorConfigEdit::applicationPending());
+  }
+  listMute("1","invalid","remote"); assert(mockLastStatus==400 && disk==listDisk);
+  listMute("1","true","wrong sensor"); assert(mockLastStatus==409 && disk==listDisk);
+  saveOk=false; listMute("1","true","remote");
+  assert(mockLastStatus==500 && disk==listDisk && !ConfigManager::get().sensors[1].mutedDefault);
+  saveOk=true;
+  for (bool* guard : {&recording,&starting,&upload}) {
+    *guard=true; listMute("1","true","remote"); assert(mockLastStatus==423 && disk==listDisk);
+    mockReset(); mockSetArg("delete_sensor_idx","0"); mockSetArg("expected_sensor_name","front");
+    web::postRequest(srv); assert(mockLastStatus==423 && ConfigManager::sensorCount()==2);
+    *guard=false;
+  }
+  HtmlUtil::htmx=true; listMute("1","true","remote");
+  assert(mockLastStatus==200 && mockHeaders["HX-Redirect"]=="/config/sensors?ok=1");
+  assert(SensorConfigEdit::applicationPending() && ConfigManager::get().sensors[1].mutedDefault);
+  SensorConfigEdit::serviceApplication();
+  assert(!SensorConfigEdit::applicationPending() && rebuilds==listRebuilds);
+  HtmlUtil::htmx=false;
+  listMute("1","false","remote"); assert(mockLastStatus==303 && mockHeaders["Location"]=="/config/sensors?ok=1");
+  SensorConfigEdit::serviceApplication();
+  listMute("1","false","remote"); // Repeated submission keeps the explicit state.
+  SensorConfigEdit::serviceApplication();
+  assert(!ConfigManager::get().sensors[1].mutedDefault && rebuilds==listRebuilds);
+  const String beforeListDelete = disk;
+  saveOk=false;
+  mockReset(); mockSetArg("delete_sensor_idx","0"); mockSetArg("expected_sensor_name","front");
+  web::postRequest(srv);
+  assert(mockLastStatus==500 && disk==beforeListDelete && ConfigManager::sensorCount()==2);
+  assert(String(ConfigManager::get().sensors[0].name)=="front" && String(ConfigManager::get().sensors[1].name)=="remote");
+  saveOk=true;
+  for (const char* invalid : {"abc","-1","32","999999999999999999999"}) {
+    mockReset(); mockSetArg("delete_sensor_idx",invalid); web::postRequest(srv);
+    assert(mockLastStatus==400 && disk==beforeListDelete);
+  }
+  mockReset(); mockSetArg("delete_sensor_idx","0"); mockSetArg("expected_sensor_name","front");
+  web::post(srv);
+  assert(mockLastStatus==303 && ConfigManager::sensorCount()==1);
+  assert(String(ConfigManager::get().sensors[0].name)=="remote");
+  const String afterListDelete = disk;
+  mockReset(); mockSetArg("delete_sensor_idx","0"); mockSetArg("expected_sensor_name","front");
+  web::postRequest(srv); assert(mockLastStatus==409 && disk==afterListDelete && ConfigManager::sensorCount()==1);
+  listMute("0","true","front"); assert(mockLastStatus==409 && disk==afterListDelete);
+  puts("persistent mute and sensor-list actions: save rollback, locks, stale identities, validation and browser/HTMX redirects pass");
 }

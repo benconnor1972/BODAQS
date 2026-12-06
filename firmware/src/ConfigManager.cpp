@@ -439,8 +439,7 @@ struct SensorConfigEdit::State {
   CalModeMask allowed[MAX_SENSORS];
   uint8_t count;
   uint8_t applicationStage = 0, nextSensor = 0;
-  bool haveRuntimeMute[MAX_SENSORS] = {};
-  bool runtimeMuted[MAX_SENSORS] = {};
+  bool muteOnly = false;
 };
 
 SensorConfigEdit::State* SensorConfigEdit::deferredState_ = nullptr;
@@ -462,18 +461,6 @@ SensorConfigEdit::SensorConfigEdit() {
     state_->typeTokens[i] = g_typeTokens[i];
     state_->calibrations[i] = g_cals[i];
     state_->allowed[i] = g_calAllowed[i];
-    if (i >= g_specCount) continue;
-    String provider;
-    g_specs[i].params.get("provider", provider);
-    if (provider.length() && !provider.equalsIgnoreCase("local")) continue;
-    for (uint8_t j = 0; j < SensorManager::count(); ++j) {
-      Sensor* live = SensorManager::get(j);
-      if (live && !strcasecmp(live->name(), g_specs[i].name)) {
-        state_->haveRuntimeMute[i] = true;
-        state_->runtimeMuted[i] = live->muted();
-        break;
-      }
-    }
   }
 }
 
@@ -510,24 +497,65 @@ bool SensorConfigEdit::prepareInstallationEdit_(const LoggerConfig& config,char*
   return true;
 }
 
-void SensorConfigEdit::restoreLocalRuntimeMutes_() { restoreRuntimeMutes_(*state_); }
-
-void SensorConfigEdit::restoreRuntimeMutes_(const State& state) {
-  for (uint8_t i = 0; i < state.count; ++i) {
-    if (!state.haveRuntimeMute[i]) continue;
-    const SensorSpec& previous = state.specs[i];
-    const int8_t index = s_cfg.findSensorByName(previous.name);
-    if (index < 0) continue;
-    const SensorSpec& current = s_cfg.sensors[index];
-    String provider;
-    current.params.get("provider", provider);
-    if ((provider.length() && !provider.equalsIgnoreCase("local")) ||
-        current.type != previous.type || current.mutedDefault != previous.mutedDefault) continue;
-    for (uint8_t j = 0; j < SensorManager::count(); ++j) {
-      Sensor* live = SensorManager::get(j);
-      if (live && !strcasecmp(live->name(), current.name)) live->setMuted(state.runtimeMuted[i]);
+bool SensorConfigEdit::onlyMuteChanged_(const LoggerConfig& config) const {
+  if (applicationError_[0] || config.sensorCount() != state_->count) return false;
+  // SensorConfigEdit edits sensor definitions. Rate/format changes also need
+  // full application. Compare values rather than struct padding or ParamPacks.
+  if (config.sampleRateHz != state_->config.sampleRateHz ||
+      config.logFormat != state_->config.logFormat) return false;
+  for (uint8_t i = 0; i < state_->count; ++i) {
+    const auto& current = config.sensors[i];
+    const auto& previous = state_->specs[i];
+    if (current.type != previous.type || strcmp(current.name, previous.name) ||
+        g_typeTokens[i] != state_->typeTokens[i] ||
+        g_calAllowed[i] != state_->allowed[i] ||
+        g_cals[i].enabled != state_->calibrations[i].enabled ||
+        g_cals[i].mode != state_->calibrations[i].mode ||
+        g_cals[i].r0_raw != state_->calibrations[i].r0_raw ||
+        g_cals[i].r1_raw != state_->calibrations[i].r1_raw ||
+        g_cals[i].capture_avg_ms != state_->calibrations[i].capture_avg_ms ||
+        g_cals[i].capture_n != state_->calibrations[i].capture_n ||
+        g_cals[i].ts_epoch_ms != state_->calibrations[i].ts_epoch_ms ||
+        g_cals[i].k_gain != state_->calibrations[i].k_gain ||
+        g_cals[i].k_offset != state_->calibrations[i].k_offset) return false;
+    const auto& before = state_->stores[i];
+    const auto& after = g_stores[i];
+    // The web form adds these transient flags even when only mute changed.
+    auto transient = [](const char* key) {
+      return !strcasecmp(key, "__om_changed") || !strcasecmp(key, "__id_changed");
+    };
+    for (uint8_t k = 0; k < before.size(); ++k) {
+      if (transient(before.keyAt(k))) continue;
+      const char* value = after.get(before.keyAt(k));
+      if (!value || strcmp(value, before.valueAt(k))) return false;
+    }
+    for (uint8_t k = 0; k < after.size(); ++k) {
+      if (!transient(after.keyAt(k)) && !before.get(after.keyAt(k))) return false;
     }
   }
+  return true;
+}
+
+void SensorConfigEdit::prepareDeferredApplication_(bool muteOnly) { state_->muteOnly = muteOnly; }
+
+bool SensorConfigEdit::applySavedMutes_() {
+  bool applied = true;
+  const auto& config = ConfigManager::get();
+  for (uint8_t i = 0; i < config.sensorCount(); ++i) {
+    const auto& spec = config.sensors[i];
+    Sensor* live = SensorManager::getConfiguredSensor(i);
+    if (sensorAssignment(spec, board::gBoard).provider.kind == SensorProviderKind::CanNode) continue;
+    if (live && live->muted() != spec.mutedDefault) {
+      live->setMuted(spec.mutedDefault);
+      if (live->muted() != spec.mutedDefault) applied = false;
+    }
+  }
+  StorageManager_setSampleRate(AnalogInputManager::configureFromConfig(config, config.sampleRateHz));
+  CanMasterManager::scheduleConfigurationReconciliation();
+  snprintf(applicationError_, sizeof(applicationError_), "%s",
+      applied ? "" : "Sensor mute not applied; restart required");
+  LoggingManager::refreshConfigurationStatus();
+  return applied;
 }
 
 void SensorConfigEdit::finishApplication_(const char* error) {
@@ -546,6 +574,11 @@ void SensorConfigEdit::serviceApplication() {
   if(LoggingManager::isRunning() || LoggingManager::isStarting() || UploadModeManager::isActive()) return;
   auto& state=*deferredState_;
   const auto& config=ConfigManager::get();
+  if (state.muteOnly) {
+    const bool applied = applySavedMutes_();
+    finishApplication_(applied ? nullptr : "Sensor mute not applied; restart required");
+    return;
+  }
   switch(state.applicationStage) {
     case 0: {
       char error[160] = {};
@@ -564,7 +597,6 @@ void SensorConfigEdit::serviceApplication() {
       ++state.applicationStage;return;
     default:
       SensorManager::discoverHardware(SensorManager::DiscoveryReason::ConfigurationChanged);
-      restoreRuntimeMutes_(state);
       CanMasterManager::scheduleConfigurationReconciliation();
       StorageManager_setSampleRate(AnalogInputManager::configureFromConfig(config,config.sampleRateHz));
       finishApplication_(nullptr);return;
@@ -1726,6 +1758,7 @@ auto kv_indexed_i = [&](const char* prefix, unsigned idx, const char* key, int v
 
   s_cfg = cfg;
   g_cfg = s_cfg;
+  for (uint8_t i = 0; i < g_specCount; ++i) g_specs[i].mutedDefault = cfg.sensors[i].mutedDefault;
   return true;
 }
 

@@ -203,6 +203,7 @@ int main() {
         subprocess.run([args.compiler,'-std=gnu++2a','-DBODAQS_PRODUCTION_RECORDING=1',
                         '-Wno-unused','-I',str(includes),'-I',str(root/'test/stubs'),
                         '-I',str(root/'src'),str(cpp),str(root/'src/SensorParams.cpp'),
+                        str(root/'src/SensorAssignment.cpp'),
                         '-o',str(exe)],check=True)
         subprocess.run([str(exe)],check=True)
 

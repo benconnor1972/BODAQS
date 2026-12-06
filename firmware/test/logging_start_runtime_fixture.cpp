@@ -399,7 +399,7 @@ int main() {
   reset(); add(T::AnalogPot,"pot",0,9); check(issue() == I::InvalidConfig);
   reset(); add(T::BMI270ImuI2C,"a",1,104); g_cfg.sensors[0].mutedDefault = true; check(issue() == I::RestartRequired);
   live[0].mute = true; g_cfg.getSensorSpec(0,spec); SensorManager::noteLiveConfiguration(&live[0],spec); check(issue() == I::None);
-  live[0].mute = false; check(issue() == I::None); // menu unmute overrides saved default
+  live[0].mute = false; check(issue() == I::RestartRequired); // Live state must match the saved mute.
   HomeRestartGesture gesture;
   check(!gesture.update(false,true,false)); check(!gesture.update(true,false,true)); // failed start release
   check(!gesture.update(true,true,false)); check(gesture.update(true,false,true)); check(!gesture.update(true,false,true));
