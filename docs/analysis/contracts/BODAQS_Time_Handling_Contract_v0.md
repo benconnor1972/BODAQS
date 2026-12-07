@@ -1,5 +1,15 @@
 # BODAQS Time Handling Contract v0 (Option A: Trigger Grid)
 
+## Layout applicability
+
+Trigger-grid resampling in this draft is an explicit downstream analysis operation,
+not raw BDQ decoding. Native profile recordings do not acquire a universal primary
+grid or primary-derived origin by this contract. The [native Session extension](BODAQS_Native_Session_Contract_v1.md)
+controls their representation, and [reader timing guidance](../../interchange/bdq/TIMING.md)
+distinguishes retained evidence from optional clock reconstruction. Historical
+time-handling behavior remains unchanged.
+
+
 **Status:** Draft (v0)  
 **Scope:** A uniform primary analysis grid with optional secondary streams. Secondary streams may be uniform or intermittent.
 

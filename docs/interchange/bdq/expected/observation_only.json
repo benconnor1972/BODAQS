@@ -1,0 +1,13 @@
+{
+  "errors": [],
+  "streams": {
+    "primary": {
+      "records": [],
+      "observations": [
+        {
+          "native_tick": 4294967280
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "errors": [],
+  "streams": {
+    "evidence": {
+      "records": [
+        {
+          "logger_lower_low": 4294967295,
+          "logger_lower_high": 1,
+          "logger_upper_low": 16,
+          "logger_upper_high": 2,
+          "boundary_event_kind": 2
+        }
+      ]
+    }
+  }
+}

@@ -1,5 +1,29 @@
 # BDQ v2 Multi-Stream Data Contract
 
+## Applicability and candidate status
+
+This document covers both the original `bodaqs.native_stream.v1` /
+`bdq.stream_catalog.v1` pair and the recording-profile `.v2` pair. Both use
+BDQLOG 2.0 and the same binary record prefix. The status and IDs listed below
+this notice describe the original accepted contract. The recording-profile
+extension is an implementation candidate on `design-recording-profiles`, with
+physical A8 v1.1 qualification outstanding; it is recommended for new format
+integrations, not represented as hardware-qualified.
+
+For profile recordings, the [recording-profile semantic expansion](#recording-profile-semantic-expansion)
+controls where it differs from original primary-based rules in ??7,14,16.
+No primary measurement stream or universal grid is required. Both declarations
+must agree and unsupported declarations must be rejected. Direct-sample sequence
+rules in ??4.3 and 7.1 are refined by the [CAN payload contract](BDQ_CAN_Payload_Contract.md):
+packet, unit and timing-companion prefixes count observations, not source samples.
+Their ticks are observations, not asserted sample acquisition times.
+
+Independent implementers should start with the [BDQ integration guide](../interchange/bdq/BDQ_Integration_Guide.md).
+Payload layouts and sequence/timing roles are indexed in the [payload reference](../interchange/bdq/BDQ_Payload_Reference.md).
+This clarification preserves historical recording interpretations; it does not
+change binary layouts or firmware/reader behavior.
+
+
 - Status: Accepted
 - File format: `BDQLOG v2.0`
 - Native stream contract ID: `bodaqs.native_stream.v1`

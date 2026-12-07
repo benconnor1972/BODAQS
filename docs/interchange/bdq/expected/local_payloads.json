@@ -1,0 +1,70 @@
+{
+  "errors": [],
+  "streams": {
+    "analog": {
+      "records": [
+        {
+          "sequence": 7,
+          "native_tick": 200,
+          "raw_count": 4095,
+          "host_high_us": 2,
+          "acquisition_start_low_us": 150,
+          "acquisition_start_high_us": 2
+        }
+      ]
+    },
+    "string_analog": {
+      "records": [
+        {
+          "sequence": 7,
+          "native_tick": 200,
+          "wrapped_count": 4095,
+          "tracking_quality": 9,
+          "unwrapped_count": -1,
+          "tracking_epoch": 3
+        }
+      ]
+    },
+    "string_i2c": {
+      "records": [
+        {
+          "sequence": 7,
+          "native_tick": 200,
+          "wrapped_count": 0,
+          "tracking_quality": 32,
+          "unwrapped_count": 4096,
+          "tracking_epoch": 4,
+          "auxiliary_validity": 9,
+          "read_failures": 6
+        }
+      ]
+    },
+    "rotary": {
+      "records": [
+        {
+          "sequence": 7,
+          "native_tick": 200,
+          "raw": 16383,
+          "angle": 2,
+          "auxiliary_validity": 9,
+          "read_failures": 6,
+          "diagnostic_failures": 7
+        }
+      ]
+    },
+    "gps": {
+      "records": [
+        {
+          "sequence": 7,
+          "native_tick": 200,
+          "latitude_e7": -319500000,
+          "longitude_e7": 1158600000,
+          "altitude_mm": -1234,
+          "receiver_utc_s": 0,
+          "receiver_evidence": 0,
+          "fix_type": 0
+        }
+      ]
+    }
+  }
+}

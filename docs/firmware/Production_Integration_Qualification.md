@@ -1,5 +1,16 @@
 # A8 production-integration qualification
 
+## Candidate applicability
+
+Common-row and no-source admission assumptions below belong to the earlier
+production-integration candidate. Recording-profile qualification is tracked in
+[Recording Profile Verification](Recording_Profile_Verification.md); independent
+captures and best-effort diagnostic-only sessions are valid under that design.
+Older criteria must not silently invalidate those sessions. Physical A8 v1.1
+profile qualification remains outstanding. The [BDQ integration package](../interchange/bdq/BDQ_Integration_Guide.md)
+qualifies reader behavior with synthetic vectors, not hardware behavior.
+
+
 This is the remaining acceptance plan for #230, against the confirmed Q1–Q32
 scope. It is not a qualification result. Software evidence and physical evidence
 must remain separate. On 25 November 2026 the user authorized development

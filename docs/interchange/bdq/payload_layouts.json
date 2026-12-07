@@ -1,0 +1,2622 @@
+{
+  "bodaqs.logger_control.v1": [
+    {
+      "size": 24,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "host_high_us": [
+          "uint32",
+          12
+        ],
+        "event_kind": [
+          "uint32",
+          16
+        ],
+        "reason_code": [
+          "uint32",
+          20
+        ]
+      }
+    }
+  ],
+  "bodaqs.analog_counts.v1": [
+    {
+      "size": 28,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "host_high_us": [
+          "uint32",
+          12
+        ],
+        "raw_count": [
+          "int32",
+          16
+        ],
+        "acquisition_start_low_us": [
+          "uint32",
+          20
+        ],
+        "acquisition_start_high_us": [
+          "uint32",
+          24
+        ]
+      }
+    }
+  ],
+  "bodaqs.string_pot_counts.v1": [
+    {
+      "size": 24,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "wrapped_count": [
+          "uint16",
+          12
+        ],
+        "tracking_quality": [
+          "uint16",
+          14
+        ],
+        "unwrapped_count": [
+          "int32",
+          16
+        ],
+        "tracking_epoch": [
+          "uint32",
+          20
+        ]
+      }
+    },
+    {
+      "size": 40,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "wrapped_count": [
+          "uint16",
+          12
+        ],
+        "tracking_quality": [
+          "uint16",
+          14
+        ],
+        "unwrapped_count": [
+          "int32",
+          16
+        ],
+        "tracking_epoch": [
+          "uint32",
+          20
+        ],
+        "angle": [
+          "uint16",
+          24
+        ],
+        "device_status": [
+          "uint8",
+          26
+        ],
+        "agc": [
+          "uint8",
+          27
+        ],
+        "magnitude": [
+          "uint16",
+          28
+        ],
+        "auxiliary_validity": [
+          "uint16",
+          30
+        ],
+        "read_failures": [
+          "uint32",
+          32
+        ],
+        "diagnostic_failures": [
+          "uint32",
+          36
+        ]
+      }
+    }
+  ],
+  "bodaqs.rotary_counts.v1": [
+    {
+      "size": 32,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "raw": [
+          "uint16",
+          12
+        ],
+        "angle": [
+          "uint16",
+          14
+        ],
+        "device_status": [
+          "uint16",
+          16
+        ],
+        "agc": [
+          "uint8",
+          18
+        ],
+        "auxiliary_validity": [
+          "uint8",
+          19
+        ],
+        "magnitude": [
+          "uint16",
+          20
+        ],
+        "read_failures": [
+          "uint32",
+          24
+        ],
+        "diagnostic_failures": [
+          "uint32",
+          28
+        ]
+      }
+    }
+  ],
+  "bodaqs.gps_nav_pvt.v1": [
+    {
+      "size": 64,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "latitude_e7": [
+          "int32",
+          12
+        ],
+        "longitude_e7": [
+          "int32",
+          16
+        ],
+        "altitude_mm": [
+          "int32",
+          20
+        ],
+        "speed_mm_s": [
+          "int32",
+          24
+        ],
+        "course_e5": [
+          "int32",
+          28
+        ],
+        "horizontal_accuracy_mm": [
+          "uint32",
+          32
+        ],
+        "vertical_accuracy_mm": [
+          "uint32",
+          36
+        ],
+        "speed_accuracy_mm_s": [
+          "uint32",
+          40
+        ],
+        "course_accuracy_e5": [
+          "uint32",
+          44
+        ],
+        "receiver_itow_ms": [
+          "uint32",
+          48
+        ],
+        "receiver_utc_s": [
+          "uint32",
+          52
+        ],
+        "receive_ms": [
+          "uint32",
+          56
+        ],
+        "receiver_evidence": [
+          "uint16",
+          60
+        ],
+        "fix_type": [
+          "uint8",
+          62
+        ],
+        "satellites": [
+          "uint8",
+          63
+        ]
+      }
+    }
+  ],
+  "bodaqs.can_imu6.v1": [
+    {
+      "size": 28,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "source_segment_id": [
+          "uint32",
+          12
+        ],
+        "ax": [
+          "int16",
+          16
+        ],
+        "ay": [
+          "int16",
+          18
+        ],
+        "az": [
+          "int16",
+          20
+        ],
+        "gx": [
+          "int16",
+          22
+        ],
+        "gy": [
+          "int16",
+          24
+        ],
+        "gz": [
+          "int16",
+          26
+        ]
+      }
+    }
+  ],
+  "bodaqs.can_imu_packets.v1": [
+    {
+      "size": 100,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "source_segment_id": [
+          "uint32",
+          12
+        ],
+        "sequence_floor": [
+          "uint32",
+          16
+        ],
+        "master_receive_tick": [
+          "uint32",
+          20
+        ],
+        "master_receive_ordinal_low": [
+          "uint32",
+          24
+        ],
+        "master_receive_ordinal_high": [
+          "uint32",
+          28
+        ],
+        "first_sequence_low": [
+          "uint16",
+          32
+        ],
+        "stream_epoch": [
+          "uint8",
+          34
+        ],
+        "packet_flags": [
+          "uint8",
+          35
+        ],
+        "packet_length": [
+          "uint16",
+          36
+        ],
+        "reception_flags": [
+          "uint8",
+          38
+        ],
+        "ax0": [
+          "int16",
+          40
+        ],
+        "ay0": [
+          "int16",
+          42
+        ],
+        "az0": [
+          "int16",
+          44
+        ],
+        "gx0": [
+          "int16",
+          46
+        ],
+        "gy0": [
+          "int16",
+          48
+        ],
+        "gz0": [
+          "int16",
+          50
+        ],
+        "ax1": [
+          "int16",
+          52
+        ],
+        "ay1": [
+          "int16",
+          54
+        ],
+        "az1": [
+          "int16",
+          56
+        ],
+        "gx1": [
+          "int16",
+          58
+        ],
+        "gy1": [
+          "int16",
+          60
+        ],
+        "gz1": [
+          "int16",
+          62
+        ],
+        "ax2": [
+          "int16",
+          64
+        ],
+        "ay2": [
+          "int16",
+          66
+        ],
+        "az2": [
+          "int16",
+          68
+        ],
+        "gx2": [
+          "int16",
+          70
+        ],
+        "gy2": [
+          "int16",
+          72
+        ],
+        "gz2": [
+          "int16",
+          74
+        ],
+        "ax3": [
+          "int16",
+          76
+        ],
+        "ay3": [
+          "int16",
+          78
+        ],
+        "az3": [
+          "int16",
+          80
+        ],
+        "gx3": [
+          "int16",
+          82
+        ],
+        "gy3": [
+          "int16",
+          84
+        ],
+        "gz3": [
+          "int16",
+          86
+        ],
+        "ax4": [
+          "int16",
+          88
+        ],
+        "ay4": [
+          "int16",
+          90
+        ],
+        "az4": [
+          "int16",
+          92
+        ],
+        "gx4": [
+          "int16",
+          94
+        ],
+        "gy4": [
+          "int16",
+          96
+        ],
+        "gz4": [
+          "int16",
+          98
+        ]
+      }
+    }
+  ],
+  "bodaqs.can_timing_evidence.v1": [
+    {
+      "size": 224,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "kind": [
+          "uint8",
+          12
+        ],
+        "endpoint": [
+          "uint8",
+          13
+        ],
+        "stream_epoch": [
+          "uint8",
+          14
+        ],
+        "validity_mask": [
+          "uint32",
+          16
+        ],
+        "source_segment_id": [
+          "uint32",
+          20
+        ],
+        "related_sequence": [
+          "uint32",
+          24
+        ],
+        "node_boot": [
+          "uint32",
+          28
+        ],
+        "sensor_clock_epoch": [
+          "uint32",
+          32
+        ],
+        "node_clock_epoch": [
+          "uint32",
+          36
+        ],
+        "master_clock_epoch": [
+          "uint32",
+          40
+        ],
+        "model_id": [
+          "uint32",
+          44
+        ],
+        "node_evidence_ordinal": [
+          "uint32",
+          48
+        ],
+        "raw_sensor_timestamp": [
+          "uint32",
+          52
+        ],
+        "drdy_node_tick": [
+          "uint32",
+          56
+        ],
+        "capture_ordinal": [
+          "uint32",
+          60
+        ],
+        "sync_sequence": [
+          "uint32",
+          64
+        ],
+        "node_sync_tick": [
+          "uint32",
+          68
+        ],
+        "master_sync_tick": [
+          "uint32",
+          72
+        ],
+        "master_receive_tick": [
+          "uint32",
+          76
+        ],
+        "master_receive_ordinal_low": [
+          "uint32",
+          80
+        ],
+        "fifo_accel_tag": [
+          "uint8",
+          84
+        ],
+        "fifo_gyro_tag": [
+          "uint8",
+          85
+        ],
+        "fifo_timestamp_tag": [
+          "uint8",
+          86
+        ],
+        "association_flags": [
+          "uint8",
+          87
+        ],
+        "anchor_sequence": [
+          "uint32",
+          88
+        ],
+        "anchor_node_tick": [
+          "uint32",
+          92
+        ],
+        "step_numerator": [
+          "uint32",
+          96
+        ],
+        "step_denominator": [
+          "uint32",
+          100
+        ],
+        "uncertainty_us": [
+          "uint32",
+          104
+        ],
+        "maximum_sample_span": [
+          "uint32",
+          108
+        ],
+        "maximum_duration_us": [
+          "uint32",
+          112
+        ],
+        "fifo_slot_ordinal": [
+          "uint32",
+          116
+        ],
+        "logger_lower_low": [
+          "uint32",
+          120
+        ],
+        "logger_lower_high": [
+          "uint32",
+          124
+        ],
+        "logger_upper_low": [
+          "uint32",
+          128
+        ],
+        "logger_upper_high": [
+          "uint32",
+          132
+        ],
+        "bridge_master_tick": [
+          "uint32",
+          136
+        ],
+        "bridge_method": [
+          "uint16",
+          140
+        ],
+        "boundary_reason": [
+          "uint16",
+          142
+        ],
+        "bridge_token": [
+          "uint32",
+          144
+        ],
+        "source_loss_delta": [
+          "uint32",
+          148
+        ],
+        "evidence_loss_delta": [
+          "uint32",
+          152
+        ],
+        "capture_loss_delta": [
+          "uint32",
+          156
+        ],
+        "first_affected": [
+          "uint32",
+          160
+        ],
+        "last_affected": [
+          "uint32",
+          164
+        ],
+        "loss_stage": [
+          "uint8",
+          168
+        ],
+        "count_validity": [
+          "uint16",
+          170
+        ],
+        "first_input_ordinal": [
+          "uint32",
+          172
+        ],
+        "last_input_ordinal": [
+          "uint32",
+          176
+        ],
+        "clock_bound_flags": [
+          "uint32",
+          180
+        ],
+        "original_message_type": [
+          "uint8",
+          184
+        ],
+        "original_message_version": [
+          "uint8",
+          185
+        ],
+        "original_message_length": [
+          "uint8",
+          186
+        ],
+        "master_receive_ordinal_high": [
+          "uint32",
+          188
+        ],
+        "boundary_node_tick": [
+          "uint32",
+          192
+        ],
+        "recovery_elapsed_us": [
+          "uint32",
+          196
+        ],
+        "boundary_event_kind": [
+          "uint8",
+          200
+        ],
+        "snapshot_presence": [
+          "uint8",
+          201
+        ],
+        "model_kind": [
+          "uint8",
+          202
+        ],
+        "snapshot_flags": [
+          "uint16",
+          204
+        ],
+        "model_flags": [
+          "uint16",
+          206
+        ],
+        "boundary_validity_flags": [
+          "uint16",
+          208
+        ]
+      }
+    }
+  ],
+  "bodaqs.can_imu_units.v1": [
+    {
+      "size": 260,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "source_segment_id": [
+          "uint32",
+          12
+        ],
+        "sequence_floor": [
+          "uint32",
+          16
+        ],
+        "context_low": [
+          "uint32",
+          24
+        ],
+        "context_high": [
+          "uint32",
+          28
+        ],
+        "object_id": [
+          "uint32",
+          32
+        ],
+        "node": [
+          "uint8",
+          36
+        ],
+        "object_class": [
+          "uint8",
+          37
+        ],
+        "direction": [
+          "uint8",
+          38
+        ],
+        "total": [
+          "uint16",
+          40
+        ],
+        "unit_word0": [
+          "uint32",
+          44
+        ],
+        "unit_word1": [
+          "uint32",
+          48
+        ],
+        "unit_word2": [
+          "uint32",
+          52
+        ],
+        "unit_word3": [
+          "uint32",
+          56
+        ],
+        "unit_word4": [
+          "uint32",
+          60
+        ],
+        "unit_word5": [
+          "uint32",
+          64
+        ],
+        "unit_word6": [
+          "uint32",
+          68
+        ],
+        "unit_word7": [
+          "uint32",
+          72
+        ],
+        "unit_word8": [
+          "uint32",
+          76
+        ],
+        "unit_word9": [
+          "uint32",
+          80
+        ],
+        "unit_word10": [
+          "uint32",
+          84
+        ],
+        "unit_word11": [
+          "uint32",
+          88
+        ],
+        "unit_word12": [
+          "uint32",
+          92
+        ],
+        "unit_word13": [
+          "uint32",
+          96
+        ],
+        "unit_word14": [
+          "uint32",
+          100
+        ],
+        "unit_word15": [
+          "uint32",
+          104
+        ],
+        "unit_word16": [
+          "uint32",
+          108
+        ],
+        "unit_word17": [
+          "uint32",
+          112
+        ],
+        "unit_word18": [
+          "uint32",
+          116
+        ],
+        "unit_word19": [
+          "uint32",
+          120
+        ],
+        "unit_word20": [
+          "uint32",
+          124
+        ],
+        "unit_word21": [
+          "uint32",
+          128
+        ],
+        "unit_word22": [
+          "uint32",
+          132
+        ],
+        "unit_word23": [
+          "uint32",
+          136
+        ],
+        "unit_word24": [
+          "uint32",
+          140
+        ],
+        "unit_word25": [
+          "uint32",
+          144
+        ],
+        "unit_word26": [
+          "uint32",
+          148
+        ],
+        "unit_word27": [
+          "uint32",
+          152
+        ],
+        "unit_word28": [
+          "uint32",
+          156
+        ],
+        "unit_word29": [
+          "uint32",
+          160
+        ],
+        "unit_word30": [
+          "uint32",
+          164
+        ],
+        "unit_word31": [
+          "uint32",
+          168
+        ],
+        "unit_word32": [
+          "uint32",
+          172
+        ],
+        "unit_word33": [
+          "uint32",
+          176
+        ],
+        "unit_word34": [
+          "uint32",
+          180
+        ],
+        "unit_word35": [
+          "uint32",
+          184
+        ],
+        "unit_word36": [
+          "uint32",
+          188
+        ],
+        "unit_word37": [
+          "uint32",
+          192
+        ],
+        "unit_word38": [
+          "uint32",
+          196
+        ],
+        "unit_word39": [
+          "uint32",
+          200
+        ],
+        "unit_word40": [
+          "uint32",
+          204
+        ],
+        "unit_word41": [
+          "uint32",
+          208
+        ],
+        "unit_word42": [
+          "uint32",
+          212
+        ],
+        "unit_word43": [
+          "uint32",
+          216
+        ],
+        "unit_word44": [
+          "uint32",
+          220
+        ],
+        "unit_word45": [
+          "uint32",
+          224
+        ],
+        "unit_word46": [
+          "uint32",
+          228
+        ],
+        "unit_word47": [
+          "uint32",
+          232
+        ],
+        "unit_word48": [
+          "uint32",
+          236
+        ],
+        "unit_word49": [
+          "uint32",
+          240
+        ],
+        "unit_word50": [
+          "uint32",
+          244
+        ],
+        "unit_word51": [
+          "uint32",
+          248
+        ],
+        "unit_word52": [
+          "uint32",
+          252
+        ],
+        "unit_word53": [
+          "uint32",
+          256
+        ]
+      }
+    }
+  ],
+  "bodaqs.can_imu_units.v2": [
+    {
+      "size": 516,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "source_segment_id": [
+          "uint32",
+          12
+        ],
+        "sequence_floor": [
+          "uint32",
+          16
+        ],
+        "context_low": [
+          "uint32",
+          24
+        ],
+        "context_high": [
+          "uint32",
+          28
+        ],
+        "object_id": [
+          "uint32",
+          32
+        ],
+        "node": [
+          "uint8",
+          36
+        ],
+        "object_class": [
+          "uint8",
+          37
+        ],
+        "direction": [
+          "uint8",
+          38
+        ],
+        "total": [
+          "uint16",
+          40
+        ],
+        "unit_word0": [
+          "uint32",
+          44
+        ],
+        "unit_word1": [
+          "uint32",
+          48
+        ],
+        "unit_word2": [
+          "uint32",
+          52
+        ],
+        "unit_word3": [
+          "uint32",
+          56
+        ],
+        "unit_word4": [
+          "uint32",
+          60
+        ],
+        "unit_word5": [
+          "uint32",
+          64
+        ],
+        "unit_word6": [
+          "uint32",
+          68
+        ],
+        "unit_word7": [
+          "uint32",
+          72
+        ],
+        "unit_word8": [
+          "uint32",
+          76
+        ],
+        "unit_word9": [
+          "uint32",
+          80
+        ],
+        "unit_word10": [
+          "uint32",
+          84
+        ],
+        "unit_word11": [
+          "uint32",
+          88
+        ],
+        "unit_word12": [
+          "uint32",
+          92
+        ],
+        "unit_word13": [
+          "uint32",
+          96
+        ],
+        "unit_word14": [
+          "uint32",
+          100
+        ],
+        "unit_word15": [
+          "uint32",
+          104
+        ],
+        "unit_word16": [
+          "uint32",
+          108
+        ],
+        "unit_word17": [
+          "uint32",
+          112
+        ],
+        "unit_word18": [
+          "uint32",
+          116
+        ],
+        "unit_word19": [
+          "uint32",
+          120
+        ],
+        "unit_word20": [
+          "uint32",
+          124
+        ],
+        "unit_word21": [
+          "uint32",
+          128
+        ],
+        "unit_word22": [
+          "uint32",
+          132
+        ],
+        "unit_word23": [
+          "uint32",
+          136
+        ],
+        "unit_word24": [
+          "uint32",
+          140
+        ],
+        "unit_word25": [
+          "uint32",
+          144
+        ],
+        "unit_word26": [
+          "uint32",
+          148
+        ],
+        "unit_word27": [
+          "uint32",
+          152
+        ],
+        "unit_word28": [
+          "uint32",
+          156
+        ],
+        "unit_word29": [
+          "uint32",
+          160
+        ],
+        "unit_word30": [
+          "uint32",
+          164
+        ],
+        "unit_word31": [
+          "uint32",
+          168
+        ],
+        "unit_word32": [
+          "uint32",
+          172
+        ],
+        "unit_word33": [
+          "uint32",
+          176
+        ],
+        "unit_word34": [
+          "uint32",
+          180
+        ],
+        "unit_word35": [
+          "uint32",
+          184
+        ],
+        "unit_word36": [
+          "uint32",
+          188
+        ],
+        "unit_word37": [
+          "uint32",
+          192
+        ],
+        "unit_word38": [
+          "uint32",
+          196
+        ],
+        "unit_word39": [
+          "uint32",
+          200
+        ],
+        "unit_word40": [
+          "uint32",
+          204
+        ],
+        "unit_word41": [
+          "uint32",
+          208
+        ],
+        "unit_word42": [
+          "uint32",
+          212
+        ],
+        "unit_word43": [
+          "uint32",
+          216
+        ],
+        "unit_word44": [
+          "uint32",
+          220
+        ],
+        "unit_word45": [
+          "uint32",
+          224
+        ],
+        "unit_word46": [
+          "uint32",
+          228
+        ],
+        "unit_word47": [
+          "uint32",
+          232
+        ],
+        "unit_word48": [
+          "uint32",
+          236
+        ],
+        "unit_word49": [
+          "uint32",
+          240
+        ],
+        "unit_word50": [
+          "uint32",
+          244
+        ],
+        "unit_word51": [
+          "uint32",
+          248
+        ],
+        "unit_word52": [
+          "uint32",
+          252
+        ],
+        "unit_word53": [
+          "uint32",
+          256
+        ],
+        "unit_word54": [
+          "uint32",
+          260
+        ],
+        "unit_word55": [
+          "uint32",
+          264
+        ],
+        "unit_word56": [
+          "uint32",
+          268
+        ],
+        "unit_word57": [
+          "uint32",
+          272
+        ],
+        "unit_word58": [
+          "uint32",
+          276
+        ],
+        "unit_word59": [
+          "uint32",
+          280
+        ],
+        "unit_word60": [
+          "uint32",
+          284
+        ],
+        "unit_word61": [
+          "uint32",
+          288
+        ],
+        "unit_word62": [
+          "uint32",
+          292
+        ],
+        "unit_word63": [
+          "uint32",
+          296
+        ],
+        "unit_word64": [
+          "uint32",
+          300
+        ],
+        "unit_word65": [
+          "uint32",
+          304
+        ],
+        "unit_word66": [
+          "uint32",
+          308
+        ],
+        "unit_word67": [
+          "uint32",
+          312
+        ],
+        "unit_word68": [
+          "uint32",
+          316
+        ],
+        "unit_word69": [
+          "uint32",
+          320
+        ],
+        "unit_word70": [
+          "uint32",
+          324
+        ],
+        "unit_word71": [
+          "uint32",
+          328
+        ],
+        "unit_word72": [
+          "uint32",
+          332
+        ],
+        "unit_word73": [
+          "uint32",
+          336
+        ],
+        "unit_word74": [
+          "uint32",
+          340
+        ],
+        "unit_word75": [
+          "uint32",
+          344
+        ],
+        "unit_word76": [
+          "uint32",
+          348
+        ],
+        "unit_word77": [
+          "uint32",
+          352
+        ],
+        "unit_word78": [
+          "uint32",
+          356
+        ],
+        "unit_word79": [
+          "uint32",
+          360
+        ],
+        "unit_word80": [
+          "uint32",
+          364
+        ],
+        "unit_word81": [
+          "uint32",
+          368
+        ],
+        "unit_word82": [
+          "uint32",
+          372
+        ],
+        "unit_word83": [
+          "uint32",
+          376
+        ],
+        "unit_word84": [
+          "uint32",
+          380
+        ],
+        "unit_word85": [
+          "uint32",
+          384
+        ],
+        "unit_word86": [
+          "uint32",
+          388
+        ],
+        "unit_word87": [
+          "uint32",
+          392
+        ],
+        "unit_word88": [
+          "uint32",
+          396
+        ],
+        "unit_word89": [
+          "uint32",
+          400
+        ],
+        "unit_word90": [
+          "uint32",
+          404
+        ],
+        "unit_word91": [
+          "uint32",
+          408
+        ],
+        "unit_word92": [
+          "uint32",
+          412
+        ],
+        "unit_word93": [
+          "uint32",
+          416
+        ],
+        "unit_word94": [
+          "uint32",
+          420
+        ],
+        "unit_word95": [
+          "uint32",
+          424
+        ],
+        "unit_word96": [
+          "uint32",
+          428
+        ],
+        "unit_word97": [
+          "uint32",
+          432
+        ],
+        "unit_word98": [
+          "uint32",
+          436
+        ],
+        "unit_word99": [
+          "uint32",
+          440
+        ],
+        "unit_word100": [
+          "uint32",
+          444
+        ],
+        "unit_word101": [
+          "uint32",
+          448
+        ],
+        "unit_word102": [
+          "uint32",
+          452
+        ],
+        "unit_word103": [
+          "uint32",
+          456
+        ],
+        "unit_word104": [
+          "uint32",
+          460
+        ],
+        "unit_word105": [
+          "uint32",
+          464
+        ],
+        "unit_word106": [
+          "uint32",
+          468
+        ],
+        "unit_word107": [
+          "uint32",
+          472
+        ],
+        "unit_word108": [
+          "uint32",
+          476
+        ],
+        "unit_word109": [
+          "uint32",
+          480
+        ],
+        "unit_word110": [
+          "uint32",
+          484
+        ],
+        "unit_word111": [
+          "uint32",
+          488
+        ],
+        "unit_word112": [
+          "uint32",
+          492
+        ],
+        "unit_word113": [
+          "uint32",
+          496
+        ],
+        "unit_word114": [
+          "uint32",
+          500
+        ],
+        "unit_word115": [
+          "uint32",
+          504
+        ],
+        "unit_word116": [
+          "uint32",
+          508
+        ],
+        "unit_word117": [
+          "uint32",
+          512
+        ]
+      }
+    },
+    {
+      "size": 1028,
+      "fields": {
+        "sequence": [
+          "uint32",
+          0
+        ],
+        "native_tick": [
+          "uint32",
+          4
+        ],
+        "status_flags": [
+          "uint16",
+          8
+        ],
+        "source_segment_id": [
+          "uint32",
+          12
+        ],
+        "sequence_floor": [
+          "uint32",
+          16
+        ],
+        "context_low": [
+          "uint32",
+          24
+        ],
+        "context_high": [
+          "uint32",
+          28
+        ],
+        "object_id": [
+          "uint32",
+          32
+        ],
+        "node": [
+          "uint8",
+          36
+        ],
+        "object_class": [
+          "uint8",
+          37
+        ],
+        "direction": [
+          "uint8",
+          38
+        ],
+        "total": [
+          "uint16",
+          40
+        ],
+        "unit_word0": [
+          "uint32",
+          44
+        ],
+        "unit_word1": [
+          "uint32",
+          48
+        ],
+        "unit_word2": [
+          "uint32",
+          52
+        ],
+        "unit_word3": [
+          "uint32",
+          56
+        ],
+        "unit_word4": [
+          "uint32",
+          60
+        ],
+        "unit_word5": [
+          "uint32",
+          64
+        ],
+        "unit_word6": [
+          "uint32",
+          68
+        ],
+        "unit_word7": [
+          "uint32",
+          72
+        ],
+        "unit_word8": [
+          "uint32",
+          76
+        ],
+        "unit_word9": [
+          "uint32",
+          80
+        ],
+        "unit_word10": [
+          "uint32",
+          84
+        ],
+        "unit_word11": [
+          "uint32",
+          88
+        ],
+        "unit_word12": [
+          "uint32",
+          92
+        ],
+        "unit_word13": [
+          "uint32",
+          96
+        ],
+        "unit_word14": [
+          "uint32",
+          100
+        ],
+        "unit_word15": [
+          "uint32",
+          104
+        ],
+        "unit_word16": [
+          "uint32",
+          108
+        ],
+        "unit_word17": [
+          "uint32",
+          112
+        ],
+        "unit_word18": [
+          "uint32",
+          116
+        ],
+        "unit_word19": [
+          "uint32",
+          120
+        ],
+        "unit_word20": [
+          "uint32",
+          124
+        ],
+        "unit_word21": [
+          "uint32",
+          128
+        ],
+        "unit_word22": [
+          "uint32",
+          132
+        ],
+        "unit_word23": [
+          "uint32",
+          136
+        ],
+        "unit_word24": [
+          "uint32",
+          140
+        ],
+        "unit_word25": [
+          "uint32",
+          144
+        ],
+        "unit_word26": [
+          "uint32",
+          148
+        ],
+        "unit_word27": [
+          "uint32",
+          152
+        ],
+        "unit_word28": [
+          "uint32",
+          156
+        ],
+        "unit_word29": [
+          "uint32",
+          160
+        ],
+        "unit_word30": [
+          "uint32",
+          164
+        ],
+        "unit_word31": [
+          "uint32",
+          168
+        ],
+        "unit_word32": [
+          "uint32",
+          172
+        ],
+        "unit_word33": [
+          "uint32",
+          176
+        ],
+        "unit_word34": [
+          "uint32",
+          180
+        ],
+        "unit_word35": [
+          "uint32",
+          184
+        ],
+        "unit_word36": [
+          "uint32",
+          188
+        ],
+        "unit_word37": [
+          "uint32",
+          192
+        ],
+        "unit_word38": [
+          "uint32",
+          196
+        ],
+        "unit_word39": [
+          "uint32",
+          200
+        ],
+        "unit_word40": [
+          "uint32",
+          204
+        ],
+        "unit_word41": [
+          "uint32",
+          208
+        ],
+        "unit_word42": [
+          "uint32",
+          212
+        ],
+        "unit_word43": [
+          "uint32",
+          216
+        ],
+        "unit_word44": [
+          "uint32",
+          220
+        ],
+        "unit_word45": [
+          "uint32",
+          224
+        ],
+        "unit_word46": [
+          "uint32",
+          228
+        ],
+        "unit_word47": [
+          "uint32",
+          232
+        ],
+        "unit_word48": [
+          "uint32",
+          236
+        ],
+        "unit_word49": [
+          "uint32",
+          240
+        ],
+        "unit_word50": [
+          "uint32",
+          244
+        ],
+        "unit_word51": [
+          "uint32",
+          248
+        ],
+        "unit_word52": [
+          "uint32",
+          252
+        ],
+        "unit_word53": [
+          "uint32",
+          256
+        ],
+        "unit_word54": [
+          "uint32",
+          260
+        ],
+        "unit_word55": [
+          "uint32",
+          264
+        ],
+        "unit_word56": [
+          "uint32",
+          268
+        ],
+        "unit_word57": [
+          "uint32",
+          272
+        ],
+        "unit_word58": [
+          "uint32",
+          276
+        ],
+        "unit_word59": [
+          "uint32",
+          280
+        ],
+        "unit_word60": [
+          "uint32",
+          284
+        ],
+        "unit_word61": [
+          "uint32",
+          288
+        ],
+        "unit_word62": [
+          "uint32",
+          292
+        ],
+        "unit_word63": [
+          "uint32",
+          296
+        ],
+        "unit_word64": [
+          "uint32",
+          300
+        ],
+        "unit_word65": [
+          "uint32",
+          304
+        ],
+        "unit_word66": [
+          "uint32",
+          308
+        ],
+        "unit_word67": [
+          "uint32",
+          312
+        ],
+        "unit_word68": [
+          "uint32",
+          316
+        ],
+        "unit_word69": [
+          "uint32",
+          320
+        ],
+        "unit_word70": [
+          "uint32",
+          324
+        ],
+        "unit_word71": [
+          "uint32",
+          328
+        ],
+        "unit_word72": [
+          "uint32",
+          332
+        ],
+        "unit_word73": [
+          "uint32",
+          336
+        ],
+        "unit_word74": [
+          "uint32",
+          340
+        ],
+        "unit_word75": [
+          "uint32",
+          344
+        ],
+        "unit_word76": [
+          "uint32",
+          348
+        ],
+        "unit_word77": [
+          "uint32",
+          352
+        ],
+        "unit_word78": [
+          "uint32",
+          356
+        ],
+        "unit_word79": [
+          "uint32",
+          360
+        ],
+        "unit_word80": [
+          "uint32",
+          364
+        ],
+        "unit_word81": [
+          "uint32",
+          368
+        ],
+        "unit_word82": [
+          "uint32",
+          372
+        ],
+        "unit_word83": [
+          "uint32",
+          376
+        ],
+        "unit_word84": [
+          "uint32",
+          380
+        ],
+        "unit_word85": [
+          "uint32",
+          384
+        ],
+        "unit_word86": [
+          "uint32",
+          388
+        ],
+        "unit_word87": [
+          "uint32",
+          392
+        ],
+        "unit_word88": [
+          "uint32",
+          396
+        ],
+        "unit_word89": [
+          "uint32",
+          400
+        ],
+        "unit_word90": [
+          "uint32",
+          404
+        ],
+        "unit_word91": [
+          "uint32",
+          408
+        ],
+        "unit_word92": [
+          "uint32",
+          412
+        ],
+        "unit_word93": [
+          "uint32",
+          416
+        ],
+        "unit_word94": [
+          "uint32",
+          420
+        ],
+        "unit_word95": [
+          "uint32",
+          424
+        ],
+        "unit_word96": [
+          "uint32",
+          428
+        ],
+        "unit_word97": [
+          "uint32",
+          432
+        ],
+        "unit_word98": [
+          "uint32",
+          436
+        ],
+        "unit_word99": [
+          "uint32",
+          440
+        ],
+        "unit_word100": [
+          "uint32",
+          444
+        ],
+        "unit_word101": [
+          "uint32",
+          448
+        ],
+        "unit_word102": [
+          "uint32",
+          452
+        ],
+        "unit_word103": [
+          "uint32",
+          456
+        ],
+        "unit_word104": [
+          "uint32",
+          460
+        ],
+        "unit_word105": [
+          "uint32",
+          464
+        ],
+        "unit_word106": [
+          "uint32",
+          468
+        ],
+        "unit_word107": [
+          "uint32",
+          472
+        ],
+        "unit_word108": [
+          "uint32",
+          476
+        ],
+        "unit_word109": [
+          "uint32",
+          480
+        ],
+        "unit_word110": [
+          "uint32",
+          484
+        ],
+        "unit_word111": [
+          "uint32",
+          488
+        ],
+        "unit_word112": [
+          "uint32",
+          492
+        ],
+        "unit_word113": [
+          "uint32",
+          496
+        ],
+        "unit_word114": [
+          "uint32",
+          500
+        ],
+        "unit_word115": [
+          "uint32",
+          504
+        ],
+        "unit_word116": [
+          "uint32",
+          508
+        ],
+        "unit_word117": [
+          "uint32",
+          512
+        ],
+        "unit_word118": [
+          "uint32",
+          516
+        ],
+        "unit_word119": [
+          "uint32",
+          520
+        ],
+        "unit_word120": [
+          "uint32",
+          524
+        ],
+        "unit_word121": [
+          "uint32",
+          528
+        ],
+        "unit_word122": [
+          "uint32",
+          532
+        ],
+        "unit_word123": [
+          "uint32",
+          536
+        ],
+        "unit_word124": [
+          "uint32",
+          540
+        ],
+        "unit_word125": [
+          "uint32",
+          544
+        ],
+        "unit_word126": [
+          "uint32",
+          548
+        ],
+        "unit_word127": [
+          "uint32",
+          552
+        ],
+        "unit_word128": [
+          "uint32",
+          556
+        ],
+        "unit_word129": [
+          "uint32",
+          560
+        ],
+        "unit_word130": [
+          "uint32",
+          564
+        ],
+        "unit_word131": [
+          "uint32",
+          568
+        ],
+        "unit_word132": [
+          "uint32",
+          572
+        ],
+        "unit_word133": [
+          "uint32",
+          576
+        ],
+        "unit_word134": [
+          "uint32",
+          580
+        ],
+        "unit_word135": [
+          "uint32",
+          584
+        ],
+        "unit_word136": [
+          "uint32",
+          588
+        ],
+        "unit_word137": [
+          "uint32",
+          592
+        ],
+        "unit_word138": [
+          "uint32",
+          596
+        ],
+        "unit_word139": [
+          "uint32",
+          600
+        ],
+        "unit_word140": [
+          "uint32",
+          604
+        ],
+        "unit_word141": [
+          "uint32",
+          608
+        ],
+        "unit_word142": [
+          "uint32",
+          612
+        ],
+        "unit_word143": [
+          "uint32",
+          616
+        ],
+        "unit_word144": [
+          "uint32",
+          620
+        ],
+        "unit_word145": [
+          "uint32",
+          624
+        ],
+        "unit_word146": [
+          "uint32",
+          628
+        ],
+        "unit_word147": [
+          "uint32",
+          632
+        ],
+        "unit_word148": [
+          "uint32",
+          636
+        ],
+        "unit_word149": [
+          "uint32",
+          640
+        ],
+        "unit_word150": [
+          "uint32",
+          644
+        ],
+        "unit_word151": [
+          "uint32",
+          648
+        ],
+        "unit_word152": [
+          "uint32",
+          652
+        ],
+        "unit_word153": [
+          "uint32",
+          656
+        ],
+        "unit_word154": [
+          "uint32",
+          660
+        ],
+        "unit_word155": [
+          "uint32",
+          664
+        ],
+        "unit_word156": [
+          "uint32",
+          668
+        ],
+        "unit_word157": [
+          "uint32",
+          672
+        ],
+        "unit_word158": [
+          "uint32",
+          676
+        ],
+        "unit_word159": [
+          "uint32",
+          680
+        ],
+        "unit_word160": [
+          "uint32",
+          684
+        ],
+        "unit_word161": [
+          "uint32",
+          688
+        ],
+        "unit_word162": [
+          "uint32",
+          692
+        ],
+        "unit_word163": [
+          "uint32",
+          696
+        ],
+        "unit_word164": [
+          "uint32",
+          700
+        ],
+        "unit_word165": [
+          "uint32",
+          704
+        ],
+        "unit_word166": [
+          "uint32",
+          708
+        ],
+        "unit_word167": [
+          "uint32",
+          712
+        ],
+        "unit_word168": [
+          "uint32",
+          716
+        ],
+        "unit_word169": [
+          "uint32",
+          720
+        ],
+        "unit_word170": [
+          "uint32",
+          724
+        ],
+        "unit_word171": [
+          "uint32",
+          728
+        ],
+        "unit_word172": [
+          "uint32",
+          732
+        ],
+        "unit_word173": [
+          "uint32",
+          736
+        ],
+        "unit_word174": [
+          "uint32",
+          740
+        ],
+        "unit_word175": [
+          "uint32",
+          744
+        ],
+        "unit_word176": [
+          "uint32",
+          748
+        ],
+        "unit_word177": [
+          "uint32",
+          752
+        ],
+        "unit_word178": [
+          "uint32",
+          756
+        ],
+        "unit_word179": [
+          "uint32",
+          760
+        ],
+        "unit_word180": [
+          "uint32",
+          764
+        ],
+        "unit_word181": [
+          "uint32",
+          768
+        ],
+        "unit_word182": [
+          "uint32",
+          772
+        ],
+        "unit_word183": [
+          "uint32",
+          776
+        ],
+        "unit_word184": [
+          "uint32",
+          780
+        ],
+        "unit_word185": [
+          "uint32",
+          784
+        ],
+        "unit_word186": [
+          "uint32",
+          788
+        ],
+        "unit_word187": [
+          "uint32",
+          792
+        ],
+        "unit_word188": [
+          "uint32",
+          796
+        ],
+        "unit_word189": [
+          "uint32",
+          800
+        ],
+        "unit_word190": [
+          "uint32",
+          804
+        ],
+        "unit_word191": [
+          "uint32",
+          808
+        ],
+        "unit_word192": [
+          "uint32",
+          812
+        ],
+        "unit_word193": [
+          "uint32",
+          816
+        ],
+        "unit_word194": [
+          "uint32",
+          820
+        ],
+        "unit_word195": [
+          "uint32",
+          824
+        ],
+        "unit_word196": [
+          "uint32",
+          828
+        ],
+        "unit_word197": [
+          "uint32",
+          832
+        ],
+        "unit_word198": [
+          "uint32",
+          836
+        ],
+        "unit_word199": [
+          "uint32",
+          840
+        ],
+        "unit_word200": [
+          "uint32",
+          844
+        ],
+        "unit_word201": [
+          "uint32",
+          848
+        ],
+        "unit_word202": [
+          "uint32",
+          852
+        ],
+        "unit_word203": [
+          "uint32",
+          856
+        ],
+        "unit_word204": [
+          "uint32",
+          860
+        ],
+        "unit_word205": [
+          "uint32",
+          864
+        ],
+        "unit_word206": [
+          "uint32",
+          868
+        ],
+        "unit_word207": [
+          "uint32",
+          872
+        ],
+        "unit_word208": [
+          "uint32",
+          876
+        ],
+        "unit_word209": [
+          "uint32",
+          880
+        ],
+        "unit_word210": [
+          "uint32",
+          884
+        ],
+        "unit_word211": [
+          "uint32",
+          888
+        ],
+        "unit_word212": [
+          "uint32",
+          892
+        ],
+        "unit_word213": [
+          "uint32",
+          896
+        ],
+        "unit_word214": [
+          "uint32",
+          900
+        ],
+        "unit_word215": [
+          "uint32",
+          904
+        ],
+        "unit_word216": [
+          "uint32",
+          908
+        ],
+        "unit_word217": [
+          "uint32",
+          912
+        ],
+        "unit_word218": [
+          "uint32",
+          916
+        ],
+        "unit_word219": [
+          "uint32",
+          920
+        ],
+        "unit_word220": [
+          "uint32",
+          924
+        ],
+        "unit_word221": [
+          "uint32",
+          928
+        ],
+        "unit_word222": [
+          "uint32",
+          932
+        ],
+        "unit_word223": [
+          "uint32",
+          936
+        ],
+        "unit_word224": [
+          "uint32",
+          940
+        ],
+        "unit_word225": [
+          "uint32",
+          944
+        ],
+        "unit_word226": [
+          "uint32",
+          948
+        ],
+        "unit_word227": [
+          "uint32",
+          952
+        ],
+        "unit_word228": [
+          "uint32",
+          956
+        ],
+        "unit_word229": [
+          "uint32",
+          960
+        ],
+        "unit_word230": [
+          "uint32",
+          964
+        ],
+        "unit_word231": [
+          "uint32",
+          968
+        ],
+        "unit_word232": [
+          "uint32",
+          972
+        ],
+        "unit_word233": [
+          "uint32",
+          976
+        ],
+        "unit_word234": [
+          "uint32",
+          980
+        ],
+        "unit_word235": [
+          "uint32",
+          984
+        ],
+        "unit_word236": [
+          "uint32",
+          988
+        ],
+        "unit_word237": [
+          "uint32",
+          992
+        ],
+        "unit_word238": [
+          "uint32",
+          996
+        ],
+        "unit_word239": [
+          "uint32",
+          1000
+        ],
+        "unit_word240": [
+          "uint32",
+          1004
+        ],
+        "unit_word241": [
+          "uint32",
+          1008
+        ],
+        "unit_word242": [
+          "uint32",
+          1012
+        ],
+        "unit_word243": [
+          "uint32",
+          1016
+        ],
+        "unit_word244": [
+          "uint32",
+          1020
+        ],
+        "unit_word245": [
+          "uint32",
+          1024
+        ]
+      }
+    }
+  ]
+}

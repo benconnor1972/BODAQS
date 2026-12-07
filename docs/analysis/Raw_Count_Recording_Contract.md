@@ -1,5 +1,17 @@
 # Raw analog recording and embedded calibration
 
+## Applicability
+
+The configuration-v1, common-row and `primary`-derived behavior below describes
+historical production-integration analog recordings. It is not the independent
+profile analog-count contract. For recording-profile `native_stream.v2` /
+`stream_catalog.v2`, use [native analog counts](../interchange/bdq/BDQ_Payload_Reference.md#profile-analog-count-payload)
+and the [native Session extension](contracts/BODAQS_Native_Session_Contract_v1.md).
+Do not infer a common row rate, apply the historical uint16 sentinel policy to a
+signed native record, or require a primary dataframe. Historical semantics remain
+supported. Independent readers need not create derived engineering streams.
+
+
 The A8 production integration candidate records local analog inputs in the
 existing `uint16` 0..4095 count domain. Native negative conversion results clamp
 to zero during count scaling, preserving the existing acquisition behavior.

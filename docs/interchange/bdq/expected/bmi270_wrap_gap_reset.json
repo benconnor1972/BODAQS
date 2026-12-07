@@ -1,0 +1,28 @@
+{
+  "errors": [],
+  "streams": {
+    "imu": {
+      "records": [
+        {
+          "sequence": 4294967295,
+          "native_tick": 16777200,
+          "accel_x_raw": -32768,
+          "gyro_valid": 1
+        },
+        {
+          "sequence": 0,
+          "native_tick": 0,
+          "gyro_valid": 0
+        },
+        {
+          "sequence": 3,
+          "status_flags": 3
+        },
+        {
+          "sequence": 0,
+          "status_flags": 5
+        }
+      ]
+    }
+  }
+}

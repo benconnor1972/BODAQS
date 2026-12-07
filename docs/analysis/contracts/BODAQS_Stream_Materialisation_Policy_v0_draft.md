@@ -1,5 +1,15 @@
 # BODAQS stream materialisation policy (v0 draft)
 
+## Layout applicability
+
+The canonical-primary statements below describe historical primary-based layouts.
+For recording-profile `native_multistream_v1`, the [native Session extension](BODAQS_Native_Session_Contract_v1.md)
+and [ADR 0009](../../adr/0009-preserve-source-timebases-in-profile-recordings.md)
+take precedence: no universal primary dataframe is required. This policy concerns
+derived preprocessing products, outside the [independent-reader boundary](../../interchange/bdq/BDQ_Integration_Guide.md).
+Retain it for historical interpretation rather than applying it to native captures.
+
+
 This policy defines where preprocessing materialises a derived signal. It is
 about coordinate domain, timebase, evidence, and product boundaries; it is not
 a rule of one sensor per stream.

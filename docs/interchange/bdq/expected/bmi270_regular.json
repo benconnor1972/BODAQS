@@ -1,0 +1,13 @@
+{
+  "errors": [],
+  "streams": {
+    "imu": {
+      "records": [
+        {
+          "accel_x_raw": -32768,
+          "temperature_raw": -4
+        }
+      ]
+    }
+  }
+}

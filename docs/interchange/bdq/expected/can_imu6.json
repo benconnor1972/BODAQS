@@ -1,0 +1,21 @@
+{
+  "errors": [],
+  "streams": {
+    "can": {
+      "records": [
+        {
+          "sequence": 0,
+          "native_tick": 4294967280,
+          "status_flags": 16,
+          "source_segment_id": 270544960,
+          "ax": -32768,
+          "ay": -1,
+          "az": 32767,
+          "gx": 4660,
+          "gy": -52,
+          "gz": 1
+        }
+      ]
+    }
+  }
+}

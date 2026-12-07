@@ -1,0 +1,26 @@
+{
+  "schema": "bdq.integration.provenance.v1",
+  "date": "2026-12-07",
+  "branch": "design-recording-profiles",
+  "base_head": "8ec2c18584e60c21083fda1e092346399c6dbd24",
+  "candidate": "uncommitted recording-profiles candidate; base HEAD alone is insufficient",
+  "qualification": "synthetic software corpus only; physical A8 v1.1 qualification outstanding",
+  "sources": {
+    "firmware/src/BdqLogWriter.cpp": "53fe817fe41379a079418109eecdb6fa3ece12eacb7535599947995e166cdb30",
+    "firmware/src/BdqV2Catalog.cpp": "7c9cc90244653ab31b7fec4c315aec26b45d3cc2660a2634f967ceee75ef42ce",
+    "firmware/src/RemoteImuStream.cpp": "5165b5c4e458a10d04ce2c4e66a98ac654d5f9de6e6e8735914fb626c3d49153",
+    "firmware/src/AnalogCountStream.h": "f3644824d2b28d161ccf5c8b2c7b3bcad432ca857f7b8aab99fca03aa0a9b7eb",
+    "firmware/src/RecordingSessionEvidence.cpp": "c9af9e106c1a5ccee5fd6b91a6d388beb2bcd73e8608bd302f5f27e76de4a88d",
+    "firmware/src/StringPotCountStream.h": "081e5fb55b60a44bcaba0829401d26391946037b75f35a09f69cee094f07d062",
+    "firmware/src/RotaryCountStream.h": "8e22f9e4ca0adce38cc5451c7469deaa2560258ec43c5ce73cd1ae322eb8b694",
+    "firmware/src/GpsNativeStream.h": "9551546ccb6c41e6ae268fc84c49e30169778e69a8f33be649058239270c1cc7",
+    "firmware/can-fd/common/protocol/bodaqs_fragment_transport.h": "2d699259dc88206a5af6a6b0dcc3d6c0c2a4174743fdaa96b1a811d0c327f1c0",
+    "analysis/bodaqs_analysis/io_bdq.py": "3fe32ecacf667f3ae328c0dd325cb81c586f0e5a60fef6b92ffeeb94b36d820d",
+    "analysis/bodaqs_analysis/can_imu_packets.py": "11dd86e192d50ab9a38f5d4e22dc720a9bfc036f0adbb65e9005e853d0f5bdb4",
+    "analysis/tests/test_io_bdq_can_imu.py": "927366a502f2468dd7f9f00454bb84fe0dda35cd32c40275f868445fe66160b8",
+    "analysis/tests/test_can_unit_import.py": "a3a2889e95beee364127538899c37363d4c3283f129b088c2c54e672325b7591",
+    "docs/firmware/Recording_Profile_Verification.md": "1ac9d299ad0be40a15abc63c43e342e96f4effc3f1500213d298c75d8269d748",
+    "firmware/can-fd/common/protocol/bodaqs_master_window.h": "d85195665222bdb2793a44234e86429f81d709e4647e8bd66b51f21048637ed8",
+    "firmware/can-fd/common/protocol/bodaqs_measurement.h": "588904386cd1e290724ee71c63844626ed6e690591bbc039f302a1be9e327376"
+  }
+}

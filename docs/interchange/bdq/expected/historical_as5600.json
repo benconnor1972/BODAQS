@@ -1,0 +1,17 @@
+{
+  "errors": [],
+  "streams": {
+    "angle": {
+      "records": [
+        {
+          "raw_angle": 4095,
+          "sensor_status": 1,
+          "agc": 2,
+          "magnitude": 3,
+          "read_ok": 1,
+          "reused": 0
+        }
+      ]
+    }
+  }
+}
