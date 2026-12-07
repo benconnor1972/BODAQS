@@ -14,10 +14,10 @@ def main():
     parser.add_argument("--compiler", default="g++")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
-    includes = root / ".pio/libdeps/bodaqs_a8_resource_probe_usb/ArduinoJson/src"
+    includes = root / ".pio/libdeps/bodaqs_a8v1_0_7_0_alpha/ArduinoJson/src"
     if not includes.exists():
         includes = root / ".pio/libdeps/bodaqs_a8_production/ArduinoJson/src"
-    fixture = (root / "test/sensor_config_runtime_fixture.cpp").read_text(encoding="utf-8")
+    fixture = '#include "CalibrationActivity.h"\n#include "RecordingProfileLegacyRead.h"\n' + (root / "test/sensor_config_runtime_fixture.cpp").read_text(encoding="utf-8")
     fixture = fixture[:fixture.index("void sendJson_(")]
     fixture = fixture.replace("return false; }\nconst char* configurationPreparationState", "return true; }\nconst char* configurationPreparationState")
     fixture = fixture.replace("return recording || starting || SensorConfigEdit::applicationPending();", "return ImuInstallation::captureBusy.load() || recording || starting || SensorConfigEdit::applicationPending();")

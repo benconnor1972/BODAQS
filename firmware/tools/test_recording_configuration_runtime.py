@@ -15,6 +15,9 @@ def main():
     root = Path(__file__).resolve().parents[1]
     source = (root / "src/BdqLogWriter.cpp").read_text(encoding="utf-8")
     fixture = (root / "test/recording_configuration_runtime_fixture.cpp").read_text(encoding="utf-8")
+    fingerprint=(root/"src/RecordingProfileFingerprint.h").read_text(encoding="utf-8")
+    fingerprint="\n".join(line for line in fingerprint.splitlines() if not line.startswith("#include \"ConfigManager.h") and line!="#pragma once")
+    fixture=fixture.replace("// ACTUAL_FINGERPRINT",fingerprint)
     fixture = fixture.replace("// PRODUCTION_JSON", "\n".join(definition(source, sig) for sig in (
         "void appendJsonEscaped_(", "void appendKey_(", "void appendKeyString_(",
         "void appendKeyUInt_(", "void appendKeyInt_(", "void appendKeyFloat_(", "void appendKeyBool_(",

@@ -35,6 +35,7 @@ namespace LoggingManager {static bool locked=false;bool configurationLocked() {r
 namespace ConfigManager {
   static bool succeed=true,mutableConfig=true;static unsigned writes=0;
   bool configurationMutable() {return mutableConfig && !LoggingManager::configurationLocked();}
+  bool calibrationOperationMutable(const char*) {return configurationMutable();}
   static String savedZero="old",savedDirection="old";
   bool saveSensorParamsByName(const char*,const char* const* keys,const String* values,size_t count) {
     ++writes;assert(count==2 && std::string(keys[0])=="zero_count" && std::string(keys[1])=="direction");

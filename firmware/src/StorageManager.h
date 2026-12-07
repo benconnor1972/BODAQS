@@ -39,6 +39,10 @@ bool StorageManager_enqueueSample(
     uint64_t hostMonotonicUs = 0,
     uint64_t markHostMonotonicUs = 0);
 bool StorageManager_usesIndependentStreams();
+// Control-owner boundary publication; no I/O or allocation. Logger monotonic us,
+// separate from file creation and per-source observations. Idempotent per run.
+bool StorageManager_recordAcquisitionStart(uint64_t hostUs);
+bool StorageManager_recordAcquisitionStop(uint64_t hostUs, uint32_t reason);
 #if BODAQS_RAW_COUNT_RECORDING
 bool StorageManager_enqueueRawAdc(const RawAdcRecord& record,bool mark,uint64_t markTime,uint64_t capturedUs);
 RawAdcRecordingStats StorageManager_rawAdcStats(); // Retired owners only.

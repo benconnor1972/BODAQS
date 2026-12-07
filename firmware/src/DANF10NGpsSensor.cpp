@@ -1,8 +1,11 @@
+#include <new>
 #include "DANF10NGpsSensor.h"
+#include "GpsCaptureRate.h"
 #include "ResourceDiagnostics.h"
 #include "BdqV2Catalog.h"
 
 #include <Arduino.h>
+#include <esp_timer.h>
 #include <HardwareSerial.h>
 #include <SparkFun_u-blox_GNSS_v3.h>
 #include <math.h>
@@ -100,12 +103,7 @@ DANF10NGpsSensor::DiagnosticMode parseDiagnosticMode_(const String& value) {
   return DANF10NGpsSensor::DiagnosticMode::Normal;
 }
 
-uint8_t clampUpdateRate_(long value) {
-  if (value <= 1) return 1;
-  if (value <= 2) return 2;
-  if (value <= 5) return 5;
-  return kDanf10nMaxUpdateHz;
-}
+uint8_t clampUpdateRate_(long value) {return GpsCapture::legacyEffectiveRate(value);}
 
 void loadParamsFromPack_(DANF10NGpsSensor::Params& p,
                          const char* instanceName,
@@ -607,7 +605,7 @@ void DANF10NGpsSensor::updateSnapshotFromGnss_(uint32_t generation) {
       p.gpsTowMs=s.gpsTowMs;p.gpsUnixSeconds=s.gpsUnixSeconds;p.receivedMs=s.receivedMs;
       p.flags=1|(s.fixOk?2:0)|(s.invalidLlh?4:0)|(s.dateValid?8:0)|(s.timeValid?16:0);
       p.fixType=s.fixType;p.satellites=s.satellites;
-      m_nativeStream.observe(p,micros());
+      m_nativeStream.observe(p,static_cast<uint64_t>(esp_timer_get_time()));
     }
 #if defined(ESP32)
   xSemaphoreGive(m_mutex);
@@ -947,10 +945,12 @@ const ParamDef* DANF10NGpsSensor::paramDefs(size_t& count) {
   return defs;
 }
 
-Sensor* DANF10NGpsSensor::create(const char* instanceName, const ParamPack& params, bool mutedDefault) {
+Sensor* DANF10NGpsSensor::create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure) {
+  if (failure) *failure = SensorCreationFailure::None;
   Params p;
   loadParamsFromPack_(p, instanceName, params);
-  auto* obj = new DANF10NGpsSensor(p);
+  auto* obj = new(std::nothrow) DANF10NGpsSensor(p);
+  if (!obj) { if (failure) *failure = SensorCreationFailure::Allocation; return nullptr; }
   obj->setMuted(mutedDefault);
   return obj;
 }

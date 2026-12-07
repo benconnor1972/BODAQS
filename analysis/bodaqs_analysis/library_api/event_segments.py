@@ -8,9 +8,10 @@ from typing import Any, Mapping
 import numpy as np
 import pandas as pd
 
-from bodaqs_analysis.artifacts import ArtifactStore
+from bodaqs_analysis.artifacts import ArtifactStore, load_session_artifacts
 from bodaqs_analysis.schema import parse_event_schema
-from bodaqs_analysis.segment import RoleSpec, SegmentRequest, WindowSpec, extract_segments
+from bodaqs_analysis.segment import RoleSpec, SegmentRequest, WindowSpec, extract_session_segments
+from bodaqs_analysis.native_streams import is_native
 
 from .errors import InvalidRequestError, SessionNotFoundError, TimeseriesUnavailableError
 from .ids import make_session_ref_id
@@ -124,16 +125,16 @@ def _query_one_event(
 
     df_path = store.path_session_df(run_id, session_id)
     meta_path = store.path_session_meta(run_id, session_id)
-    if not df_path.exists() or not meta_path.exists():
+    if not meta_path.exists():
         raise TimeseriesUnavailableError("Processed session dataframe or metadata was not found.")
+    meta = _read_json_object(meta_path)
     try:
-        session_df = pd.read_parquet(df_path)
+        session_df = pd.DataFrame() if is_native({"meta": meta}) else pd.read_parquet(df_path)
     except Exception as exc:
         raise TimeseriesUnavailableError(
             "Processed session dataframe could not be read.",
             details={"path": str(df_path), "error": f"{type(exc).__name__}: {exc}"},
         ) from exc
-    meta = _read_json_object(meta_path)
 
     window = _window_spec(request.get("window"))
     schema_id = str(row.get("schema_id") or event_set_id)
@@ -146,7 +147,10 @@ def _query_one_event(
         roles=roles,
     )
     try:
-        bundle = extract_segments(session_df, selected, meta=meta, schema=schema, request=segment_request)
+        loaded = {"df": session_df, "meta": meta}
+        if is_native(loaded):
+            loaded = load_session_artifacts(store, run_id=run_id, session_id=session_id)
+        bundle = extract_session_segments(loaded, selected, schema=schema, request=segment_request)
     except Exception as exc:
         raise TimeseriesUnavailableError(
             "Event segment could not be extracted.", details={"event_id": event_id, "error": f"{type(exc).__name__}: {exc}"}

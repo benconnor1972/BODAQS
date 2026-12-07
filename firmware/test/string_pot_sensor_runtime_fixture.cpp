@@ -1,4 +1,6 @@
 #include "AS5600StringPotSensorBase.h"
+#include "As5600RecoverySettings.h"
+#include "CalibrationActivity.h"
 #include "BdqV2Catalog.h"
 #include <cassert>
 #include <fstream>
@@ -13,6 +15,8 @@ static unsigned calibrationWrites=0;
 class ConfigManager {
 public:
   static bool configurationMutable(){return configMutable;}
+  static bool calibrationOperationMutable(const char*){return configMutable;}
+  static int findSensorByName(const char*){return -1;}
   static bool saveSensorParamsByName(const char*,const char* const*,const String*,size_t count){
     if(!calibrationSaveOk)return false;
     calibrationWrites+=count;
@@ -55,7 +59,10 @@ public:
     return valid;
   }
   bool readAngleRegister_(uint16_t& angle) const {++reads;angle=1000;return true;}
-  void updateReadTransition_(bool) const {}
+  mutable bool m_runtimeReadFailureActive=false,m_deviceConfigReadOk=true;
+  mutable uint16_t m_configConf=0,m_configZpos=0,m_configMpos=0,m_configMang=0;
+  bool readDeviceConfig_() const {return valid;}
+  void updateReadTransition_(bool ok) const {m_runtimeReadFailureActive=!ok;if(!ok)noteRecordingFailure();}
   void publishAsyncSnapshot_(const AsyncSnapshot& snapshot) const {published=snapshot;}
   bool copyAsyncSnapshot_(AsyncSnapshot& snapshot) const {snapshot=published;return published.have;}
   bool refreshDiagnostics_(bool) const {assert(false);return false;}

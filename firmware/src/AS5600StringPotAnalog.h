@@ -13,10 +13,11 @@ public:
   explicit AS5600StringPotAnalog(const Params& p);
 
   void begin() override;
+  bool observeLoggingReadiness(const LoggerConfig&, uint16_t, char*, size_t) const override;
   bool reconfigureFromSpec(const SensorSpec& spec) override;
 
   static const ParamDef* paramDefs(size_t& count);
-  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault);
+  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure = nullptr);
 
 protected:
   int readWrappedCountsOnce() const override;

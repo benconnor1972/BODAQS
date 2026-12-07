@@ -24,13 +24,16 @@ bool readable(WebServer& server) {
 }
 bool writable(WebServer& server) {
   if(!readable(server)) return false;
-  if(!ConfigManager::configurationMutable() || StorageManager_recordingIoPending() || UploadModeManager::isActive()) {server.send(423,"text/plain","File changes are locked");return false;}
+  if(!ConfigManager::idleForStorageChanges() || StorageManager_recordingIoPending() || UploadModeManager::isActive()) {server.send(423,"text/plain","File changes are locked");return false;}
   return true;
 }
 String canonical(String value) {while(value.length()>1 && value.endsWith("/")) value.remove(value.length()-1);return value;}
+bool protectedMutationPath(const String& path) {
+  return WebFilePolicy::protectedPath(path.c_str()) || WebFilePolicy::configurationPath(path.c_str());
+}
 bool pathArg(WebServer& server,String& path,bool mutation=false) {
   path=canonical(server.hasArg("path")?server.arg("path"):String("/"));
-  if(!WebFilePolicy::validPath(path.c_str()) || (mutation && WebFilePolicy::protectedPath(path.c_str()))) {server.send(400,"text/plain","Invalid or protected path");return false;}
+  if(!WebFilePolicy::validPath(path.c_str()) || (mutation && protectedMutationPath(path))) {server.send(400,"text/plain","Invalid or protected path");return false;}
   return true;
 }
 void json(WebServer& server,int code,JsonDocument& doc) {JsonHttpResponse::send(server,code,doc);}
@@ -60,6 +63,7 @@ void listing(WebServer& server) {
   if(server.hasArg("revision") && server.arg("revision")!=snapshot.revision) {server.send(409,"text/plain","Directory changed; reload the first page");return;}
   server.sendHeader("Cache-Control","no-store");server.setContentLength(CONTENT_LENGTH_UNKNOWN);server.send(200,"application/json","");
   JsonDocument header;header["path"]=path;header["revision"]=snapshot.revision;header["total"]=snapshot.count;header["offset"]=offset;
+  header["managed_configuration"]=WebFilePolicy::configurationPath(path.c_str());
   header["next"]=offset+40<snapshot.count?int(offset+40):-1;
   String text;serializeJson(header,text);text.remove(text.length()-1);text+=",\"entries\":[";server.sendContent(text);
   unsigned index=0,emitted=0;
@@ -70,7 +74,8 @@ void listing(WebServer& server) {
     String name=entry.name();name=name.substring(name.lastIndexOf('/')+1);
     const String full=(path=="/"?path:path+"/")+name;
     JsonDocument item;item["name"]=name;item["path"]=full;item["directory"]=entry.isDirectory();item["size"]=entry.size();
-    item["protected"]=WebFilePolicy::protectedPath(full.c_str());entry.close();
+    item["protected"]=WebFilePolicy::protectedPath(full.c_str());
+    item["managed_configuration"]=WebFilePolicy::configurationPath(full.c_str());entry.close();
     text="";serializeJson(item,text);if(emitted++)server.sendContent(",");server.sendContent(text);
     if(!HttpFileSender::responseOpen(server))break;delay(0);
   }
@@ -83,7 +88,7 @@ void mutate(WebServer& server) {
   const String action=request["action"] | "";
   if(action=="mkdir" || action=="rmdir") {
     String path=canonical(request["path"] | "");
-    if(!WebFilePolicy::validPath(path.c_str()) || WebFilePolicy::protectedPath(path.c_str()) || path=="/") {server.send(400);return;}
+    if(!WebFilePolicy::validPath(path.c_str()) || protectedMutationPath(path) || path=="/") {server.send(400);return;}
     bool ok=false;
     if(action=="mkdir")ok=StorageFilesystem::card().mkdir(path);
     else {File directory=StorageFilesystem::card().open(path);if(directory && directory.isDirectory()) {File child=directory.openNextFile();if(child){child.close();directory.close();server.send(409,"text/plain","Directory is not empty");return;}directory.close();ok=StorageFilesystem::card().rmdir(path);}}
@@ -97,7 +102,7 @@ void mutate(WebServer& server) {
     current.close();
   }
   const String prefix=directory=="/"?directory:directory+"/";
-  for(JsonVariant value:paths) {const String path=value.as<String>();if(!value.is<const char*>() || !WebFilePolicy::validPath(path.c_str()) || WebFilePolicy::protectedPath(path.c_str()) || !isFileInDir_(path,prefix)){server.send(400);return;}}
+  for(JsonVariant value:paths) {const String path=value.as<String>();if(!value.is<const char*>() || !WebFilePolicy::validPath(path.c_str()) || protectedMutationPath(path) || !isFileInDir_(path,prefix)){server.send(400);return;}}
   JsonDocument response;auto results=response["results"].to<JsonArray>();
   for(JsonVariant value:paths) {
     String path=value.as<String>();File file=StorageFilesystem::card().open(path);const bool regular=file && !file.isDirectory();file.close();
@@ -115,6 +120,7 @@ void registerFileRoutes(WebServer& server) {
   WebRequestBody::registerJson(server,"/api/ui/files",HTTP_POST,[S](){mutate(*S);},16384);
   server.on("/download",HTTP_GET,[S](){
     if(!readable(*S))return;String path;if(!pathArg(*S,path))return;
+    if(WebFilePolicy::configurationPath(path.c_str())) {S->send(409,"text/plain","Use configuration export; the file may include Wi-Fi credentials");return;}
     String name=path.substring(path.lastIndexOf('/')+1);
     if(!HttpFileSender::sendSdFile(*S,path,contentTypeFor(path),name,"no-store")) S->send(404);
   });
@@ -139,15 +145,15 @@ void registerFileRoutes(WebServer& server) {
       if(!name.length() || name.indexOf('/')>=0 || name.indexOf('\\')>=0)return;
       state->replace=S->hasArg("replace") && S->arg("replace")=="1";
       state->target=(directory=="/"?directory:directory+"/")+name;
-      if(!WebFilePolicy::validPath(state->target.c_str()) || WebFilePolicy::protectedPath(state->target.c_str()) || (StorageFilesystem::card().exists(state->target) && !state->replace))return;
+      if(!WebFilePolicy::validPath(state->target.c_str()) || protectedMutationPath(state->target) || (StorageFilesystem::card().exists(state->target) && !state->replace))return;
       state->temporary=state->target+".upload-part";
       if(StorageFilesystem::card().exists(state->temporary))return;
       state->file=StorageFilesystem::card().open(state->temporary,"w");state->ok=bool(state->file);state->ownsTemporary=state->ok;
     } else if(upload.status==UPLOAD_FILE_WRITE) {
-      if(state->ok) state->ok=ConfigManager::configurationMutable() && !UploadModeManager::isActive() && StorageFilesystem::ownership().localAvailable() && state->file.write(upload.buf,upload.currentSize)==upload.currentSize;
+      if(state->ok) state->ok=ConfigManager::idleForStorageChanges() && !UploadModeManager::isActive() && StorageFilesystem::ownership().localAvailable() && state->file.write(upload.buf,upload.currentSize)==upload.currentSize;
     } else if(upload.status==UPLOAD_FILE_END) {
       if(state->file){state->file.flush();state->file.close();}
-      state->ok=state->ok && ConfigManager::configurationMutable() && !StorageManager_recordingIoPending() && !UploadModeManager::isActive() && StorageFilesystem::ownership().localAvailable();
+      state->ok=state->ok && ConfigManager::idleForStorageChanges() && !StorageManager_recordingIoPending() && !UploadModeManager::isActive() && StorageFilesystem::ownership().localAvailable();
       if(state->ok) {
         const bool existing=StorageFilesystem::card().exists(state->target);
         if(existing && state->replace) {

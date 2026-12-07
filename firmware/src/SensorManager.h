@@ -34,7 +34,10 @@ namespace SensorManager {
 
   // lifecycle
   void begin(const LoggerConfig* cfg);
-  void buildSensorsFromConfig(const LoggerConfig& cfg);
+  enum class CalibrationOwner { Device, Web };
+  bool beginTemporaryCalibration(uint8_t index,char* error,size_t capacity,CalibrationOwner owner=CalibrationOwner::Device);
+  bool endTemporaryCalibration(CalibrationOwner owner=CalibrationOwner::Device);
+  bool buildSensorsFromConfig(const LoggerConfig& cfg, char* error = nullptr, size_t errorCapacity = 0);
   void finalizeBegin();
   bool shutdownSensors(char* error = nullptr, size_t errorCapacity = 0);
   bool rebuildFromConfig(const LoggerConfig& cfg, char* error = nullptr, size_t errorCapacity = 0);
@@ -52,6 +55,7 @@ namespace SensorManager {
   const SensorDiagnosticList& sessionDiagnostics();
   uint8_t sessionExcludedCount();
   uint32_t sessionParticipantMask();
+  uint32_t sessionSourceFailureMask();
   void discoverHardware(DiscoveryReason reason);
   const SensorInventory& inventory();
   uint32_t discoverySequence();

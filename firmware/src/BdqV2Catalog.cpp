@@ -214,7 +214,7 @@ void appendStream_(
   appendStringField_(out, "clock_relation", stream.clockRelation);
   out.appendChar('}');
 
-  if (nonEmpty_(stream.requestedProfile)) {
+  if (nonEmpty_(stream.requestedProfile) || nonEmpty_(stream.payloadSchema)) {
     out.append(",\"acquisition\":{");
     appendStringField_(out, "requested_profile", stream.requestedProfile);
     out.appendChar(',');
@@ -269,13 +269,14 @@ bool serialize_(
     const char* sourceDeviceId,
     const BdqV2StreamDescriptor* streams,
     size_t streamCount,
-    size_t& length) {
+    size_t& length, bool profileSemantics) {
   if (!nonEmpty_(sourceDeviceId) || !streams || streamCount == 0 ||
       !uniqueStreams_(streams, streamCount)) {
     return false;
   }
 
-  out.append("{\"schema_format\":\"bdq.stream_catalog.v1\","
+  out.append(profileSemantics ? "{\"schema_format\":\"bdq.stream_catalog.v2\"," : "{\"schema_format\":\"bdq.stream_catalog.v1\",");
+  out.append(
              "\"endianness\":\"little\","
              "\"record_prefix\":{"
              "\"format\":\"bdq.stream_record_prefix.v1\","
@@ -297,7 +298,7 @@ bool BdqV2StreamDescriptor::valid() const {
       nativeTickBits == 0 || nativeTickBits > 32 ||
       nominalTickPeriodNumeratorUs == 0 ||
       nominalTickPeriodDenominator == 0 ||
-      nominalSampleRateNumeratorHz == 0 ||
+      (nominalSampleRateNumeratorHz == 0 && strcmp(streamKind, "system")) ||
       nominalSampleRateDenominator == 0 ||
       expectedSequenceStep == 0 || !channels || channelCount == 0 ||
       !statusFlags || statusFlagCount == 0) {
@@ -356,10 +357,10 @@ namespace BdqV2Catalog {
 size_t measure(
     const char* sourceDeviceId,
     const BdqV2StreamDescriptor* streams,
-    size_t streamCount) {
+    size_t streamCount, bool profileSemantics) {
   JsonBuffer output(nullptr, 0);
   size_t length = 0;
-  return serialize_(output, sourceDeviceId, streams, streamCount, length)
+  return serialize_(output, sourceDeviceId, streams, streamCount, length, profileSemantics)
       ? length
       : 0;
 }
@@ -370,13 +371,13 @@ bool write(
     size_t streamCount,
     char* destination,
     size_t capacity,
-    size_t& jsonLength) {
+    size_t& jsonLength, bool profileSemantics) {
   jsonLength = 0;
   if (!destination || capacity == 0) return false;
   JsonBuffer output(destination, capacity);
   size_t serializedLength = 0;
   if (!serialize_(
-          output, sourceDeviceId, streams, streamCount, serializedLength)) {
+          output, sourceDeviceId, streams, streamCount, serializedLength, profileSemantics)) {
     return false;
   }
   jsonLength = serializedLength;

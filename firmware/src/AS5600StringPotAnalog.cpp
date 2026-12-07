@@ -1,3 +1,4 @@
+#include <new>
 #include "AS5600StringPotAnalog.h"
 
 #include <Arduino.h>
@@ -61,6 +62,12 @@ void AS5600StringPotAnalog::begin() {
   onLoggingStart();
 }
 
+bool AS5600StringPotAnalog::observeLoggingReadiness(const LoggerConfig&, uint16_t, char* error, size_t capacity) const {
+  const bool available = m_ain >= 0 ? AnalogInputManager::available(uint8_t(m_ain)) : AnalogInputManager::gpioAvailable(m_pin);
+  if (!available && error && capacity) snprintf(error, capacity, "String-pot analog input unavailable on this board");
+  return available;
+}
+
 bool AS5600StringPotAnalog::reconfigureFromSpec(const SensorSpec& spec) {
   if (spec.type != SensorType::AS5600StringPotAnalog) return false;
 
@@ -115,11 +122,13 @@ const ParamDef* AS5600StringPotAnalog::paramDefs(size_t& count) {
   return defs;
 }
 
-Sensor* AS5600StringPotAnalog::create(const char* instanceName, const ParamPack& params, bool mutedDefault) {
+Sensor* AS5600StringPotAnalog::create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure) {
+  if (failure) *failure = SensorCreationFailure::None;
   Params p;
   loadParamsFromPack_(p, instanceName, params);
 
-  auto* obj = new AS5600StringPotAnalog(p);
+  auto* obj = new(std::nothrow) AS5600StringPotAnalog(p);
+  if (!obj) { if (failure) *failure = SensorCreationFailure::Allocation; return nullptr; }
   obj->setMuted(mutedDefault);
   return obj;
 }

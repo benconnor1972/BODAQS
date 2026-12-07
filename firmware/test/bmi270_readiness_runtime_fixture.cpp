@@ -16,6 +16,7 @@ struct LoggerConfig {
   SensorSpec spec;
   ParamStore store;
   bool present=true;
+  char recordingProfileId[37]{};
   LogFormat logFormat=LogFormat::BodaqsMultiStreamBinary;
   int8_t findSensorByName(const char* name)const {return present && !strcmp(name,spec.name)?0:-1;}
   bool getSensorSpec(uint8_t index,SensorSpec& out)const {

@@ -5,6 +5,7 @@
 #include <fstream>
 #include <vector>
 #include "Arduino.h"
+#include "CalibrationActivity.h"
 #include "Sensor.h"
 #include "RotaryRecordingDescriptor.h"
 using std::isfinite;
@@ -12,18 +13,26 @@ uint64_t modelTimeUs=1000000;
 int64_t esp_timer_get_time(){return modelTimeUs;}
 void delayMicroseconds(unsigned){}
 struct PreviewBase {
+  // ACTUAL_FAILURE_STATE
   OutputMode m_mode=OutputMode::RAW;bool m_includeRaw=true;
   char m_outputUnitsLabel[48]="deg";
   float applyTransform(float x) const {return x;}
 };
 enum class LogFormat {BodaqsMultiStreamBinary};
 struct LoggerConfig {uint16_t sampleRateHz=200;LogFormat logFormat=LogFormat::BodaqsMultiStreamBinary;};
-class ConfigManager {public:static const LoggerConfig& get(){static LoggerConfig config;return config;}};
+static bool calibrationSaveOk=true;static String savedZero;static unsigned calibrationWrites=0;
+class ConfigManager {public:
+ static bool configurationMutable(){return false;} // Profile document has no legacy mutable projection.
+ static bool calibrationOperationMutable(const char*){return CalibrationActivity::owns(0);}
+ static int findSensorByName(const char*){return 0;}
+ static bool saveSensorParamsByName(const char*,const char* const*,const String* values,size_t count) {
+   if(!calibrationSaveOk)return false;savedZero=values[0];calibrationWrites+=count;return true;
+ }static const LoggerConfig& get(){static LoggerConfig config;return config;}};
 class PowerManager {public:static bool analogRailEnabled(){return true;}static bool analogRailFaultActive(){return false;}};
 struct I2CTransferPriorityScope {};
 class TwoWire {
 public:
-  uint16_t raw=0,angle=1234;
+  uint16_t raw=0,angle=1234,conf=0;
   uint8_t status=32,agc=7;
   uint16_t magnitude=456;
   bool fail=false;
@@ -35,7 +44,7 @@ public:
   size_t requestFrom(int,int count){
     ++transactions;reply.clear();next=0;if(fail) return 0;
 #if TEST_AS5600
-    uint16_t value=(reg==0x0c?raw:reg==0x0e?angle:reg==0x1b?magnitude:0);
+    uint16_t value=(reg==0x0c?raw:reg==0x0e?angle:reg==0x1b?magnitude:reg==0x07?conf:0);
     if(count==2) {reply.push_back(value>>8);reply.push_back(value&255);}
     else reply.push_back(reg==0x0b?status:agc);
 #else
@@ -130,4 +139,26 @@ int main(int argc,char** argv) {
   assert(descriptor.source.popRecord(descriptor.source.context,row,32));
   assert(BdqV2Format::getU32(row)==0 && BdqV2Format::getU16(row+12)==7);
   sensor.onLoggingStop();sensor.onLoggingFinalized();assert(sensor.pendingLoggingRows()==0);
+#if TEST_AS5600
+  // A reset endpoint must not replace the immutable in-session declaration
+  // through the ordinary deferred configuration refresh on its second read.
+  TestRotary recovering(params);wire.conf=0;assert(recovering.startLoggingSession(error,sizeof error));
+  wire.fail=true;modelTimeUs+=5000;assert(!recovering.asyncAcquire());
+  wire.fail=false;wire.conf=0x0100;modelTimeUs+=1000000;assert(!recovering.asyncAcquire());
+  modelTimeUs+=1000000;assert(!recovering.asyncAcquire());
+  wire.conf=0;modelTimeUs+=5000;assert(recovering.asyncAcquire());
+  BdqV2StreamDescriptor recovery;assert(recovering.describeBdqV2Stream(3,recovery));
+  std::vector<uint16_t> statuses;
+  while(recovery.source.popRecord(recovery.source.context,row,32))statuses.push_back(BdqV2Format::getU16(row+8));
+  assert(statuses.size()==4 && (statuses[0]&32) && (statuses[1]&32) && (statuses[2]&32));
+  assert((statuses[3]&(BdqV2Format::DiscontinuityBefore|BdqV2Format::SourceRecoveryBefore))==5 && !(statuses[3]&32));
+  recovering.onLoggingStop();recovering.onLoggingFinalized();
+#endif
+  assert(CalibrationActivity::begin(0));
+  assert(sensor.beginCalibration(CalMode::ZERO) && sensor.updateCalibration(100));
+  calibrationSaveOk=false;assert(!sensor.finishCalibration(true) && calibrationWrites==0);
+  calibrationSaveOk=true;assert(sensor.finishCalibration(true) && savedZero=="100" && calibrationWrites==2);
+  assert(sensor.beginCalibration(CalMode::ZERO) && sensor.updateCalibration(200));
+  assert(sensor.finishCalibration(false) && savedZero=="100" && calibrationWrites==2);
+  CalibrationActivity::end(0);
 }

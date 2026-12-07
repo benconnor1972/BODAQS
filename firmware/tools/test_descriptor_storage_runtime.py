@@ -42,6 +42,8 @@ struct Release {void release(){assert(writerCleared);}} s_bdqV2PrimaryQueue;
 struct Clear {void clear(){}} s_bdqV2Marks;
 uint8_t* s_bdqV2Workspace=nullptr;uint8_t* s_bdqV2OutputBuffer=nullptr;
 size_t s_bdqV2WorkspaceBytes=0,s_bdqV2OutputBufferBytes=0;
+std::atomic<bool> s_sessionEvidenceEnabled{false};
+struct Evidence {void reset(){}} s_sessionEvidence;
 unsigned s_bdqV2DescriptorCount=0,s_bdqV2EventId=0,s_bdqV2MarkEventsDropped=0;
 // RELEASE
 int main(){

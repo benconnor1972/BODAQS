@@ -17,12 +17,13 @@ struct Inputs {
   uint32_t requested=0,available=0,invalid=0;
   bool bestEffort=false,owned=false,migrationPending=false;
   bool candidateBuild=false,profilePresent=false;
+  bool profileRecording=false,configurationValid=true;
   Qualification qualification=Qualification::Unknown;
   Reservation reservation=Reservation::NotAttempted;
 };
 struct Decision {
   uint32_t requested=0,selected=0,excluded=0;
-  bool mayPrepare=false,mayRecord=false,qualified=false,candidate=false;
+  bool mayPrepare=false,mayRecord=false,qualified=false,candidate=false,diagnosticOnly=false;
   Blocker blocker=Blocker::None;
 };
 inline Decision decide(const Inputs& input) {
@@ -31,20 +32,21 @@ inline Decision decide(const Inputs& input) {
   result.excluded=input.requested&~result.selected;
   if(input.owned) result.blocker=Blocker::OwnershipRetained;
   else if(input.migrationPending) result.blocker=Blocker::MigrationRequired;
-  else if(input.invalid&input.requested) result.blocker=Blocker::InvalidConfiguration;
+  else if(!input.configurationValid || ((input.invalid&input.requested) && !(input.profileRecording && input.bestEffort))) result.blocker=Blocker::InvalidConfiguration;
   else if(!input.bestEffort && result.excluded) result.blocker=Blocker::ParticipantUnavailable;
-  else if(!result.selected) result.blocker=Blocker::NoParticipants;
+  else if(!result.selected && !(input.profileRecording && input.bestEffort)) result.blocker=Blocker::NoParticipants;
   else if(input.qualification!=Qualification::Unknown && input.qualification!=Qualification::Covered && input.qualification!=Qualification::Rejected)
     result.blocker=Blocker::InvalidQualification;
   else if(input.qualification==Qualification::Covered && !input.profilePresent)
     result.blocker=Blocker::InvalidQualification;
   else if(input.qualification==Qualification::Rejected) result.blocker=Blocker::QualificationRejected;
-  else if(input.qualification==Qualification::Unknown && !input.candidateBuild)
+  else if(input.qualification==Qualification::Unknown && !input.candidateBuild && !input.profileRecording)
     result.blocker=Blocker::Unqualified;
   else if(input.reservation!=Reservation::NotAttempted && input.reservation!=Reservation::Acquired) result.blocker=Blocker::ReservationFailed;
   else {
     result.qualified=input.qualification==Qualification::Covered;
-    result.candidate=!result.qualified && input.candidateBuild;
+    result.candidate=!result.qualified && input.candidateBuild && !input.profileRecording;
+    result.diagnosticOnly=input.profileRecording && !result.selected;
     result.mayPrepare=true;result.mayRecord=input.reservation==Reservation::Acquired;
   }
   return result;

@@ -25,6 +25,12 @@ using TaskHandle_t=void*;
 constexpr int pdPASS=1;
 constexpr unsigned kMaxBuses=2,kTaskStackBytes=4096,kTaskPriority=1,kTaskCore=1;
 TaskHandle_t s_tasks[2]{};
+using esp_timer_handle_t=void*;
+esp_timer_handle_t s_wakeTimers[2]{};
+constexpr int ESP_TIMER_TASK=0,ESP_OK=0;
+struct esp_timer_create_args_t {void(*callback)(void*);void* arg;int dispatch_method;const char* name;};
+void wakeTimer_(void*){}
+int esp_timer_create(const esp_timer_create_args_t*,esp_timer_handle_t* out){*out=reinterpret_cast<void*>(1);return ESP_OK;}
 std::atomic<bool> s_run[2],s_retired[2];
 uint64_t s_sessionStartUs=0,s_sessionEndUs=0;
 bool active[2]{},allocationOk[2]{true,true};

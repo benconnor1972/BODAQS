@@ -2,6 +2,7 @@
 #include "BdqV2StreamSource.h"
 #include "BdqV2StreamQueue.h"
 #include "DynamicSpscQueue.h"
+#include "LoggerStreamTiming.h"
 #include "StringPotWrapTracker.h"
 #include <atomic>
 #include <string.h>
@@ -37,7 +38,7 @@ public:
     return true;
   }
   bool begin(size_t capacity=512) {
-    if(active_ || queue_.size() || epoch_==UINT32_MAX || !queue_.allocate(capacity)) return false;
+    if(active_ || queue_.size() || epoch_==UINT32_MAX || !timing_.begin() || !queue_.allocate(capacity)) return false;
     initialized_=haveSequence_=uncertain_=overflow_=missingObservation_=false;pendingStatus_=0;unwrapped_=0;
     enqueued_.store(0);dequeued_.store(0);dropped_.store(0);highWater_.store(0);capacity_.store(capacity);
     generation_.store(0);++epoch_;active_=true;
@@ -48,7 +49,7 @@ public:
   // A failed open/write may leave rows which belong only to that old session.
   size_t finalizeSession() {
     if(active_) return 0;
-    const auto discarded=queue_.size();queue_.clear();return discarded;
+    const auto discarded=queue_.size();queue_.clear();timing_.finalize();return discarded;
   }
   bool active() const {return active_;}
   size_t pending() const {return queue_.size();}
@@ -56,14 +57,14 @@ public:
     BdqV2StreamQueueStats result;
     result.recordsEnqueued=enqueued_.load();result.recordsDequeued=dequeued_.load();
     result.recordsDropped=dropped_.load();result.recordQueueHighWater=highWater_.load();
-    return result;
+    timing_.stats(result);return result;
   }
   uint32_t capacity() const {return capacity_.load();}
   void markObservationGap() {missingObservation_=true;}
   void observe(int32_t counts,uint32_t sequence,uint32_t tickUs,uint16_t status) {
     observe(counts,sequence,tickUs,status,Auxiliary{});
   }
-  void observe(int32_t counts,uint32_t sequence,uint32_t tickUs,uint16_t status,const Auxiliary& auxiliary) {
+  void observe(int32_t counts,uint32_t sequence,uint32_t tickUs,uint16_t status,const Auxiliary& auxiliary,uint64_t hostUs=0) {
     Sample value;value.sequence=sequence;value.tickUs=tickUs;value.epoch=epoch_;value.status=status;
     value.quality=AssumedOrigin; // Absolute physical turns were never observed.
     const bool invalid=(status&0x20) || counts<0 || counts>=config_.countsPerTurn;
@@ -125,6 +126,7 @@ public:
       increment_(dropped_);
       pendingStatus_|=BdqV2Format::DiscontinuityBefore|BdqV2Format::ProducerQueueDropBefore;
     } else {
+      timing_.observe(tickUs,hostUs,sequence,value.status|pendingStatus_);
       increment_(enqueued_);pendingStatus_=0;
       if(depth>highWater_.load()) highWater_.store(static_cast<uint32_t>(depth));
     }
@@ -143,8 +145,8 @@ public:
     BdqV2StreamSource source;source.streamId=id;source.recordSizeBytes=config_.recordAuxiliary?40:24;
     source.snapshotPendingSafe=true;source.nativeTickModulus=uint64_t{1}<<32;source.context=this;
     source.pendingRecords=[](const void* p){return static_cast<const StringPotCountStream*>(p)->pending();};
-    source.pendingObservations=[](const void*)->size_t{return 0;};
-    source.popObservation=[](void*,BdqV2Format::TimeObservation&){return false;};
+    source.pendingObservations=[](const void* p)->size_t{return static_cast<const StringPotCountStream*>(p)->timing_.pending();};
+    source.popObservation=[](void* p,BdqV2Format::TimeObservation& out){return static_cast<StringPotCountStream*>(p)->timing_.pop(out);};
     source.popRecord=[](void* p,uint8_t* out,size_t capacity) {
       auto* stream=static_cast<StringPotCountStream*>(p);
       const size_t bytes=stream->config_.recordAuxiliary?40:24;
@@ -170,6 +172,7 @@ private:
   Configuration config_;
   StringPotWrapTracker tracker_;
   DynamicSpscQueue<Record> queue_;
+  LoggerStreamTiming timing_;
   std::atomic<uint32_t> generation_{0},published_[6]{};
   std::atomic<uint32_t> enqueued_{0},dequeued_{0},dropped_{0},highWater_{0},capacity_{0};
   uint32_t epoch_=0,previousSequence_=0;

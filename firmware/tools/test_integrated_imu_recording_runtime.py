@@ -246,7 +246,7 @@ namespace SharedSpiBus {''',1)
         logging = (firmware / "src/LoggingManager.cpp").read_text(encoding="utf-8")
         functions = ("  unsigned stopPriority_(", "bool retireLocalAcquisition_() {",
                      "bool LoggingManager::isStarting(", "void LoggingManager::cancelStart(",
-                     "bool LoggingManager::configurationLocked(", "LoggingManager::StartResult LoggingManager::requestStart(",
+                     "bool LoggingManager::recordingOrHandoffBusy(", "bool LoggingManager::configurationLocked(", "LoggingManager::StartResult LoggingManager::requestStart(",
                      "void LoggingManager::loop(", "bool LoggingManager::start(", "void LoggingManager::completeStorageStart(",
                      "void LoggingManager::stop(", "void LoggingManager::finishStorageStop(")
         support = support.replace("// PRODUCTION_LOGGING", "\n".join(definition(logging, f) for f in functions))

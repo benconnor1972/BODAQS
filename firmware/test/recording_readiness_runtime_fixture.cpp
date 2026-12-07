@@ -3,21 +3,12 @@
 #include <string>
 #include <array>
 #include "RecordingReadiness.h"
-enum class SensorType {AnalogPot,LSM6DSO32XImu,Unknown};
-enum class SensorProviderKind {Local,CanNode};
-struct SensorAssignment {
-  enum class Kind {ExternalAdc,NodeImu,I2C};
-  struct {SensorProviderKind kind=SensorProviderKind::Local;uint8_t index=0;} provider;
-  Kind kind=Kind::ExternalAdc;
-};
-struct SensorSpec {SensorType type=SensorType::AnalogPot;bool mutedDefault=false;SensorAssignment assignment;};
-struct LoggerConfig {
-  std::array<SensorSpec,4> sensors;bool recordingBestEffort=false;uint16_t sampleRateHz=500;
-  uint8_t sensorCount() const {return sensors.size();}
-  bool getSensorSpec(uint8_t i,SensorSpec& out) const {if(i>=sensors.size())return false;out=sensors[i];return true;}
-};
-namespace board {struct Board {const char* name="fixture_board";};static Board board;static Board* gBoard=&board;}
-SensorAssignment sensorAssignment(const SensorSpec& spec,const board::Board*) {return spec.assignment;}
+#include "ConfigManager.h"
+#include "SensorCaptureChoice.h"
+#include "SensorAssignment.h"
+#include "BoardSelect.h"
+// ACTUAL_CONFIG_ACCESS
+namespace board {BoardProfile fixtureBoard{};const BoardProfile* gBoard=&fixtureBoard;}
 enum class SensorIssueCode {DuplicateSensorName,DuplicateSensorIdentity,EndpointConflict,ReservedEndpoint,
   UnknownSensorType,InvalidEndpoint,CapabilityMismatch,RuntimeConfigurationDiffers,SensorAbsent};
 struct SensorDiagnosticIssue {SensorIssueCode code=SensorIssueCode::SensorAbsent;uint8_t sensorIndex=255,relatedSensorIndex=255;};
@@ -29,7 +20,6 @@ struct DiagnosticList {
 };
 struct Sensor {bool ready=true;bool muted() const {return false;}
   bool observeLoggingReadiness(const LoggerConfig&,uint16_t,char*,size_t) const {return ready;}};
-constexpr unsigned MAX_SENSORS=4;
 namespace SensorManager {
   static std::array<Sensor,4> sensors;static DiagnosticList diagnostics;
   static Sensor* s_list[4]={&sensors[0],&sensors[1],&sensors[2],&sensors[3]};
@@ -38,25 +28,30 @@ namespace SensorManager {
   bool getMuted(uint8_t i,bool& muted) {if(!runtimeOverride)return false;muted=runtimeMuted&(1u<<i);return true;}
   // ACTUAL_CONFIGURED_ACCESS
 }
-namespace ConfigManager {
-  static bool migration=false,invalid=false;
-  bool migrationPending() {return migration;}
-  std::string configurationBlocker() {return invalid?"unsupported source":"";}
-}
+namespace ConfigurationObservation {static bool migration=false,invalid=false;}
+bool ConfigManager::migrationPending() {return ConfigurationObservation::migration;}
+String ConfigManager::configurationBlocker() {return ConfigurationObservation::invalid?"unsupported source":"";}
 namespace LoggingManager {static bool owned=false;bool configurationLocked(){return owned;}}
 namespace CanMasterManager {static uint8_t ready=1;bool configurationReconciled(uint8_t n){return ready&(1u<<n);}
   bool acquisitionLinkCompatible(uint8_t){return true;}}
-namespace Lsm6dso32xConfig {bool validateSpec(const SensorSpec& spec,char*,size_t){return spec.type==SensorType::LSM6DSO32XImu;}}
+#include "Lsm6dso32xConfig.h"
 // ACTUAL_READINESS
 using namespace RecordingAdmission;
 static Qualification fixtureCoverage(const LoggerConfig& config,uint32_t) {
   return config.sampleRateHz<=500?Qualification::Covered:Qualification::Rejected;
 }
 int main() {
-  LoggerConfig config;
+  LoggerConfig config;config.sensorN=4;config.sampleRateHz=500;config.recordingBestEffort=false;
+  board::fixtureBoard.name="fixture_board";
+  ParamStore stores[4];
+  for(uint8_t i=0;i<4;++i) {
+    config.sensors[i].type=SensorType::AnalogPot;config.sensors[i].params.bind(&stores[i]);
+    config.sensors[i].params.set("pin",i ? "2" : "1");
+  }
   for(uint8_t i=2;i<4;++i) {config.sensors[i].type=SensorType::LSM6DSO32XImu;
-    config.sensors[i].assignment.provider.kind=SensorProviderKind::CanNode;
-    config.sensors[i].assignment.provider.index=i-2;config.sensors[i].assignment.kind=SensorAssignment::Kind::NodeImu;}
+    config.sensors[i].params.set("provider",i==2?"can:0":"can:1");
+    config.sensors[i].params.set("endpoint","imu");
+    config.sensors[i].params.set("profile",Lsm6dso32xConfig::profile);}
   RecordingReadiness::QualificationProfile profile{"host_fixture_only",1,"fixture_board",RecordingReadiness::kAcquisitionContract,fixtureCoverage};
   assert(RecordingReadiness::setQualificationProfile(&profile));
   auto result=RecordingReadiness::observe(config);
@@ -72,8 +67,8 @@ int main() {
   assert(RecordingReadiness::session().decision.mayRecord);
   RecordingReadiness::setReservation(Reservation::Failed);
   assert(!RecordingReadiness::session().decision.mayRecord);
-  ConfigManager::migration=true;assert(!RecordingReadiness::beginPreparation(config));
-  assert(RecordingReadiness::session().decision.blocker==Blocker::MigrationRequired);ConfigManager::migration=false;
+  ConfigurationObservation::migration=true;assert(!RecordingReadiness::beginPreparation(config));
+  assert(RecordingReadiness::session().decision.blocker==Blocker::MigrationRequired);ConfigurationObservation::migration=false;
   SensorManager::diagnostics.excluded=1;SensorManager::diagnostics.issuePresent=true;
   SensorManager::diagnostics.issue={SensorIssueCode::UnknownSensorType,0,255};
   assert(RecordingReadiness::observe(config).decision.blocker==Blocker::InvalidConfiguration);
@@ -95,11 +90,39 @@ int main() {
   SensorManager::runtimeOverride=true;
   assert(RecordingReadiness::observe(config).decision.requested&1); // Explicit runtime unmute.
   SensorManager::runtimeOverride=false;config.sensors[0].mutedDefault=false;
-  const auto previous=config.sensors;
+  std::array<SensorSpec,4> previous;for(uint8_t i=0;i<4;++i)previous[i]=config.sensors[i];
   config.sensors[0]=previous[2];config.sensors[1]=previous[3];
   config.sensors[2]=previous[0];config.sensors[3]=previous[1];
   SensorManager::s_list[0]=SensorManager::s_list[1]=nullptr;
   assert(RecordingReadiness::observe(config).decision.selected==13); // CAN slots do not compress local indices.
   profile.boardProfile="wrong_board";assert(RecordingReadiness::setQualificationProfile(&profile));
   assert(!RecordingReadiness::observe(config).decision.mayPrepare);
+  // Recording-profile policy treats board capacity qualification as evidence,
+  // and incompatible/absent participants as exclusions under best effort.
+  strcpy(config.recordingProfileId,"road"); config.recordingBestEffort=true;
+  result=RecordingReadiness::observe(config);
+  assert(result.decision.mayPrepare && !result.decision.qualified && result.decision.selected==13);
+  config.sensors[2].params.set("capture_mode","unsupported_on_this_board");
+  result=RecordingReadiness::observe(config);
+  assert(result.decision.mayPrepare && result.decision.selected==9 && (result.invalid&4));
+  assert(RecordingReadiness::beginPreparation(config));
+  const auto frozen=RecordingReadiness::session().decision.selected;
+  assert(!RecordingReadiness::noteRuntimeFailure(config,2,false)); // Excluded source cannot affect this recording.
+  assert(RecordingReadiness::session().runtimeFailedMask==0);
+  assert(!RecordingReadiness::noteRuntimeFailure(config,1,false)); // Best effort retains other sources.
+  assert(RecordingReadiness::session().runtimeFailedMask==1 && RecordingReadiness::session().decision.selected==frozen);
+  config.recordingBestEffort=false;
+  assert(RecordingReadiness::noteRuntimeFailure(config,0,false)); // Failure history remains visible.
+  config.recordingBestEffort=true;
+  assert(RecordingReadiness::noteRuntimeFailure(config,0,true)); // Shared integrity is mandatory under both policies.
+  config.sensors[2].mutedDefault=true;
+  assert(!(RecordingReadiness::observe(config).decision.requested&4));
+  for(uint8_t i=0;i<4;++i)config.sensors[i].mutedDefault=true;
+  result=RecordingReadiness::observe(config);
+  assert(result.decision.mayPrepare && result.decision.diagnosticOnly && result.decision.requested==0);
+  config.recordingBestEffort=false;
+  assert(RecordingReadiness::observe(config).decision.blocker==Blocker::NoParticipants);
+  config.recordingBestEffort=true;ConfigurationObservation::invalid=true;
+  assert(RecordingReadiness::observe(config).decision.blocker==Blocker::InvalidConfiguration);
+
 }

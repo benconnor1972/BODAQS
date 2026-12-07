@@ -1,6 +1,7 @@
 #pragma once
 #include "RecordingFeatures.h"
 #include <stdint.h>
+#include <atomic>
 #include <stddef.h>
 #include "Calibration.h"
 #include "ImuOrientation.h"
@@ -274,10 +275,12 @@ public:
       uint16_t,
       BdqV2StreamDescriptor&) { return false; }
   virtual bool usesBdqV2NativeStream() const { return false; }
+  virtual bool recordingSourceFailed() const {return recordingFailure_.load(std::memory_order_acquire);}
+  void resetRecordingFailure() {recordingFailure_.store(false,std::memory_order_release);}
   // Acquisition-owner publication; observers must not trigger another read.
   virtual void publishAcquiredCounts(int32_t, uint32_t, uint16_t) {}
-  virtual void publishAcquisitionCounts(int32_t counts,uint32_t tick,uint16_t status,uint32_t) {
-    publishAcquiredCounts(counts,tick,status);
+  virtual void publishAcquisitionCounts(int32_t counts,uint64_t tick,uint16_t status,uint32_t,uint64_t = 0) {
+    publishAcquiredCounts(counts,uint32_t(tick),status);
   }
 
   // ----- Runtime muting -----
@@ -384,6 +387,8 @@ public:
   const char* unitsLabel() const { return m_outputUnitsLabel; }
 
 protected:
+  void noteRecordingFailure() const {recordingFailure_.store(true,std::memory_order_release);}
+  mutable std::atomic<bool> recordingFailure_{false};
   // Derived classes call this right before publishing/logging (normalized space ok)
   float applyTransform(float x) const {
 #if BODAQS_PRODUCTION_RECORDING

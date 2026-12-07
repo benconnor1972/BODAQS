@@ -39,7 +39,7 @@ def main():
             "bool retireLocalAcquisition_() {", "void LoggingManager::refreshConfigurationStatus(",
             "LoggingConfigIssue LoggingManager::configurationIssue(",
             "const char* LoggingManager::configurationDetail(", "bool LoggingManager::isStarting(",
-            "void LoggingManager::cancelStart(", "LoggingManager::LifecycleState LoggingManager::lifecycleState(", "const char* LoggingManager::lifecycleStateName(", "bool LoggingManager::configurationLocked(", "LoggingManager::StartResult LoggingManager::requestStart(",
+            "void LoggingManager::cancelStart(", "LoggingManager::LifecycleState LoggingManager::lifecycleState(", "const char* LoggingManager::lifecycleStateName(", "bool LoggingManager::recordingOrHandoffBusy(", "bool LoggingManager::configurationLocked(", "LoggingManager::StartResult LoggingManager::requestStart(",
             "void LoggingManager::loop(", "void LoggingManager::stop(", "void LoggingManager::completeStorageStart(", "void LoggingManager::finishStorageStop(", "bool LoggingManager::start(")))
     fixture = fixture.replace("// PRODUCTION_FORMAT", "namespace LoggingManager { bool configurationLocked(); }\n// PRODUCTION_FORMAT")
     fixture = fixture.replace("// PRODUCTION_FORMAT", definition(config, "bool ConfigManager::setLogFormat("))
@@ -274,6 +274,11 @@ int main() {
         fixture = fixture.replace(definition(fixture, 'int main()'), production_main)
         fixture = fixture.replace('#define check(condition) checkAt((condition), __LINE__)',
             '#define check(condition) do { const bool ok=bool(condition); if(!ok) fprintf(stderr,"%s\\n",#condition); checkAt(ok,__LINE__); } while(0)')
+    if args.production_readiness:
+        # Production helpers observe frozen source health; legacy variants never call them.
+        helper = definition(logging, "static uint32_t profileRuntimeFailureMask_(")
+        location = fixture.index("void LoggingManager::loop()")
+        fixture = fixture[:location] + helper + "\n" + fixture[location:]
     for old, value in {
         "s_running": "phaseIs_(LifecycleState::Recording)",
         "s_starting": "phaseIs_(LifecycleState::Preparing)",
@@ -290,7 +295,7 @@ int main() {
                         f"-DBODAQS_PRODUCTION_RECORDING={int(args.production_readiness)}", "-Wall", "-Wextra", "-Wno-unused-variable",
                         "-pthread", "-I", str(root / "test/stubs"), "-I", str(root / "src"),
                         str(cpp), str(root / "src/SensorAssignment.cpp"),
-                        str(root / "src/SensorParams.cpp"),
+                        str(root / "src/SensorParams.cpp"), str(root / "src/SensorCaptureChoice.cpp"),
                         str(root / "src/SensorDiagnostics.cpp"),
                         str(root / "src/SensorInventory.cpp"), "-o", str(exe)], check=True)
             subprocess.run([str(exe)], check=True)

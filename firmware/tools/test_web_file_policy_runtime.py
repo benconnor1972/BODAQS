@@ -21,6 +21,11 @@ int main() {
   assert(WebFilePolicy::protectedPath("/www"));
   assert(WebFilePolicy::protectedPath("/WWW/bundles/release"));
   assert(!WebFilePolicy::protectedPath("/www-backup/file"));
+  for (const char* path : {"/config", "/CONFIG/loggercfg.json", "/config/loggercfg.commit.0.json", "/config/loggercfg.edit.json", "/loggercfg.txt.original-backup"})
+    assert(WebFilePolicy::configurationPath(path));
+  assert(!WebFilePolicy::configurationPath("/configuration/ride.bdq"));
+  assert(WebFilePolicy::configurationPath("/loggercfg-ride.bdq"));
+  assert(!WebFilePolicy::configurationPath("/rides/config.json"));
 }
 ''',encoding='utf-8')
         subprocess.run([args.compiler,'-std=c++17','-include','initializer_list','-I',str(root/'src'),str(source),'-o',str(binary)],check=True)

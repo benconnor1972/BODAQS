@@ -4,9 +4,9 @@ std::vector<RawAdcRecord> captured;
 unsigned targetRows = 16;
 LocalAnalogRecordingPlan expectedPlan;
 int timeoutAdc = -1;
-struct Publication {uint8_t sensor;int32_t count;uint32_t tick;uint16_t status;};
+struct Publication {uint8_t sensor;int32_t count;uint64_t tick;uint16_t status;};
 std::vector<Publication> publications;
-void publishCount(uint8_t sensor,int32_t count,uint32_t tick,uint16_t status,uint32_t) {
+void publishCount(uint8_t sensor,int32_t count,uint64_t tick,uint16_t status,uint32_t,uint64_t) {
   publications.push_back({sensor,count,tick,status});
 }
 bool captureProductionRow() {
@@ -96,6 +96,46 @@ void run(const LocalAnalogRecordingPlan& plan, bool delayed = false, bool badRea
   }
 }
 
+struct IndependentPublication {uint8_t sensor;int32_t count;uint64_t observed,started;uint32_t sequence;};
+std::vector<IndependentPublication> independentPublications;
+unsigned independentTarget=60;
+void publishIndependent(uint8_t sensor,int32_t count,uint64_t observed,uint16_t,uint32_t sequence,uint64_t started) {
+  assert(observed>=started && count>=0 && count<=4095);
+  independentPublications.push_back({sensor,count,observed,started,sequence});
+  if(independentPublications.size()>=independentTarget)s_scanRun.store(false);
+}
+void runIndependent(bool deviceTimeout=false,bool badImage=false) {
+  auto board=profile();AnalogInputManager::begin(board);
+  LoggerConfig config;config.sampleRateHz=100;
+  assert(AnalogInputManager::configureFromConfig(config,100)==100);
+  assert(AnalogInputManager::reserveScanTask());
+  LocalAnalogRecordingPlan plan;assert(plan.configureIndependent());
+  assert(plan.addExternal(0,0,0,false,100));assert(plan.addExternal(1,1,1,false,200));
+  assert(AnalogInputManager::setRecordingPlan(plan,publishIndependent));
+  independentPublications.clear();captured.clear();notifications=0;
+  AnalogInputManager::onLoggingStart();
+  assert(independentPublications.empty() && !s_scanRun.load());
+  assert(AnalogInputManager::activateRecordingPlan());wire.clear();
+  if(deviceTimeout)chips[0].timeout=true;
+  corruptReadback=badImage;earlyHints=false; // Early DRDY/model hints are not required to recheck the conversion guard.
+  try {concentratedTask_(nullptr);} catch(const Parked&) {}
+  assert(captured.empty()); // Profile acquisition never creates a fake global row.
+  assert(!s_timingWorkers.load() && !timer.armed);
+  if(badImage)assert(s_scanFault.load() && independentPublications.empty());
+  else {
+    assert(independentPublications.size()==independentTarget);
+    uint32_t seen[2]{};
+    for(const auto& sample:independentPublications) {
+      assert(sample.sensor<2 && sample.sequence==seen[sample.sensor]++);
+      assert(sample.observed-sample.started>=500); // Hardware conversion guard.
+    }
+    if(deviceTimeout) {assert(seen[0]==0 && s_recordingScan->failedAdcs==1);chips[0].timeout=false;}
+    else assert(seen[1]>=2*seen[0]-1 && seen[1]<=2*seen[0]+1);
+    for(const auto& transaction:wire)if(transaction.bytes[0]==0x23)assert(transaction.bytes.size()==9); // No automatic next START.
+  }
+  assert(AnalogInputManager::retireScanRowCapture());AnalogInputManager::onLoggingStop();
+}
+
 int main() {
   LocalAnalogRecordingPlan plan;
   assert(plan.configure(500));
@@ -147,5 +187,24 @@ int main() {
   assert(s_scanFault.load() && !s_timingWorkers.load() && captured.empty());
   failArm = false;
   AnalogInputManager::onLoggingStop();
+  runIndependent();runIndependent(true);runIndependent(false,true);
+  // A best-effort diagnostic session owns its lifecycle without conversions,
+  // including a board on which both optional ADC devices are absent.
+  {
+    auto emptyBoard=profile();AnalogInputManager::begin(emptyBoard);
+    LoggerConfig config;assert(AnalogInputManager::configureFromConfig(config,100)==100);
+    LocalAnalogRecordingPlan diagnostic;assert(diagnostic.configureIndependent());
+    s_ads[0].present=false;s_ads[1].present=false;
+    assert(AnalogInputManager::reserveScanTask());
+    assert(AnalogInputManager::setRecordingPlan(diagnostic,publishIndependent));
+    independentPublications.clear();captured.clear();notifications=0;
+    AnalogInputManager::onLoggingStart();assert(AnalogInputManager::activateRecordingPlan());
+    try {concentratedTask_(nullptr);}catch(const Parked&){}
+    assert(!s_scanFault.load() && captured.empty() && independentPublications.empty());
+    s_scanRun.store(false);xTaskNotifyGive(s_scanTask);
+    try {concentratedTask_(nullptr);}catch(const Parked&){}
+    assert(!s_timingWorkers.load() && AnalogInputManager::retireScanRowCapture());
+    AnalogInputManager::onLoggingStop();
+  }
   puts("Production ADC owner: sparse/unequal/idle/direct, device timeout containment, invalid counts/native publication, fractional timer, late/stale wakes, register proof, timer failure and restart passed");
 }

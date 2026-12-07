@@ -8,6 +8,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 import pandas as pd
+from ..native_streams import is_native, signal_frame, consumer_frame, continuous_intervals
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,8 @@ def require_session(
     sess = session_loader(str(session_key))
     if not isinstance(sess, Mapping):
         raise ValueError("session_loader must return a dict-like session")
+    if is_native(sess):
+        return sess
     if "df" not in sess:
         raise ValueError("session missing required key 'df'")
     df_ = sess["df"]
@@ -163,7 +166,7 @@ def derive_signal_options(
     preferred_unit: str = "mm",
     primary_only: bool = False,
 ) -> SignalOptionsResult:
-    df_ = session["df"]
+    df_ = session.get("df", pd.DataFrame())
     meta = (session or {}).get("meta") or {}
     registry = meta.get("signals") or {}
     registry = registry if isinstance(registry, dict) else {}
@@ -174,7 +177,17 @@ def derive_signal_options(
     if primary_only:
         registry_cols = _filter_primary_analysis_cols(registry_cols, registry)
 
-    numeric_cols = _filter_numeric_cols(df_, registry_cols, time_col=time_col)
+    if is_native(session):
+        numeric_cols = []
+        for key in registry_cols:
+            try:
+                owner, field, _ = signal_frame(session, key)
+            except KeyError:
+                continue
+            if time_col in owner and owner[time_col].notna().any() and pd.api.types.is_numeric_dtype(owner[field]):
+                numeric_cols.append(key)
+    else:
+        numeric_cols = _filter_numeric_cols(df_, registry_cols, time_col=time_col)
     if not numeric_cols:
         numeric_cols = [c for c in df_.columns if c != time_col and pd.api.types.is_numeric_dtype(df_[c])]
 
@@ -197,7 +210,9 @@ def derive_signal_options(
         chosen = unit_cols[0] if unit_cols else (opts[0] if opts else None)
         selected = (chosen,) if chosen else ()
 
-    detail_y_range = compute_detail_y_range(df_, selected)
+    if is_native(session):
+        df_ = consumer_frame(session, selected[0], selected) if selected else pd.DataFrame({time_col: []})
+    detail_y_range = native_plot_extent(session, selected)[1] if is_native(session) else compute_detail_y_range(df_, selected)
     return SignalOptionsResult(
         registry=dict(registry),
         registry_cols=registry_cols,
@@ -241,3 +256,21 @@ def build_event_type_pair_options(
         opts.append((label, key))
     return opts
 
+
+
+def native_signal_runs(session: Mapping[str, Any], signal: str) -> list[pd.DataFrame]:
+    """Plot observations on their own timeline, with explicit gaps between runs."""
+    frame, field, _ = signal_frame(session, signal)
+    return [frame.iloc[run][["time_s", field]].rename(columns={field: signal})
+            for run in continuous_intervals(frame, [field])]
+
+
+def native_plot_extent(session: Mapping[str, Any], signals: Sequence[str]):
+    """Axis bounds cover every plotted observation, independent of alignment grids."""
+    runs = [run for signal in signals for run in native_signal_runs(session, signal)]
+    if not runs:
+        return None, None
+    time = np.concatenate([run.time_s.to_numpy(dtype=float) for run in runs])
+    values = np.concatenate([run.iloc[:, 1].to_numpy(dtype=float) for run in runs])
+    frame = pd.DataFrame({"value": values})
+    return (float(time.min()), float(time.max())), compute_detail_y_range(frame, ["value"])

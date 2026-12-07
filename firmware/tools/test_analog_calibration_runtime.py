@@ -25,12 +25,13 @@ def main():
 enum class CalPhase { IDLE, ACTIVE, COMPLETE };
 enum class OutputMode { RAW, LINEAR };
 static bool mutableConfig=true,saveOk=true;
-static unsigned writes=0;
+static unsigned writes=0;static int32_t currentCounts=500;static String savedZero;
 class ConfigManager {
 public:
-  static bool configurationMutable() {return mutableConfig;}
-  static bool saveSensorParamsByName(const char*,const char* const*,const String*,size_t count) {
+  static bool calibrationOperationMutable(const char*) {return mutableConfig;}
+  static bool saveSensorParamsByName(const char*,const char* const* keys,const String* values,size_t count) {
     if(!saveOk)return false;
+    if(count && String(keys[0])=="installed_zero_count")savedZero=values[0];
     writes+=count;return true;
   }
 };
@@ -43,7 +44,7 @@ public:
   bool finishCalibration(bool);
   bool readPreviewValue(OutputMode,float&,char*,size_t);
   const char* name()const{return "analog";}
-  int32_t currentRawCounts()const{return 500;}
+  int32_t currentRawCounts()const{return currentCounts;}
 private:
   struct CalState {
     CalMode mode=CalMode::NONE;CalPhase phase=CalPhase::IDLE;
@@ -73,6 +74,14 @@ int main() {
   assert(sensor.finishCalibration(true) && writes==2);
   assert(sensor.readPreviewValue(OutputMode::LINEAR,value,unit,sizeof unit) && value==250);
   assert(sensor.readPreviewValue(OutputMode::RAW,value,unit,sizeof unit) && value==500);
+  assert(sensor.beginCalibration(CalMode::ZERO) && sensor.updateCalibration(123));
+  currentCounts=INT32_MIN;const auto beforeZero=writes;
+  assert(sensor.finishCalibration(true) && writes==beforeZero+1 && savedZero=="123");
+  assert(sensor.beginCalibration(CalMode::ZERO));const auto beforeInvalid=writes;
+  assert(!sensor.finishCalibration(true) && writes==beforeInvalid && savedZero=="123");
+  assert(!sensor.updateCalibration(INT32_MIN));assert(sensor.finishCalibration(false));
+  assert(sensor.beginCalibration(CalMode::ZERO) && sensor.updateCalibration(77));
+  assert(sensor.finishCalibration(false) && savedZero=="123" && writes==beforeInvalid);
 }
 '''.replace('// METHODS',methods)
     with tempfile.TemporaryDirectory(prefix='bodaqs-analog-calibration-')as temp:

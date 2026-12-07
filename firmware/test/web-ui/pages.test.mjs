@@ -25,7 +25,7 @@ test('settings retains the displayed revision and omits the retired recording fo
   let config={logger_name:'Original',sample_rate_hz:100,log_format:'bodaqs_multi_stream_binary',log_level:-1,
     wifi_networks:Array.from({length:5},()=>({ssid:'',min_rssi:-127,ip:'0.0.0.0',gateway:'0.0.0.0',subnet:'0.0.0.0',dns1:'0.0.0.0'}))};
   const api={read:async()=>({config,configuration_revision:'original-revision'}),
-    write:async(path,data,revision)=>{writes.push({path,data,revision});return {configuration_revision:'saved-revision'};}};
+    write:async(path,data,revision)=>{writes.push({path,data,revision});return {accepted:true,applied:true,configuration_revision:'saved-revision'};}};
   const {ctx,dom,dirty}=context(api,{sample_rates:[100,200],log_formats:['bodaqs_multi_stream_binary']});
   const view=await settings(ctx);
   assert.equal(document.querySelector('.notice').hidden,true);
@@ -38,10 +38,11 @@ test('settings retains the displayed revision and omits the retired recording fo
   document.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(writes[0].revision,'original-revision');
-  assert.equal(writes[0].data.logger_name,'Unsaved');
-  assert.equal('log_format' in writes[0].data,false);
-  assert.equal('wifi_ap_password' in writes[0].data,false);
-  assert.equal('password' in writes[0].data.wifi_networks[0],false);
+  assert.equal(writes[0].data.logger.logger_name,'Unsaved');
+  assert.equal('log_format' in writes[0].data.logger,false);
+  assert.equal('wifi_ap_password' in writes[0].data.logger,false);
+  assert.deepEqual(writes[0].data.logger.wifi_networks,[]);
+  assert.equal(document.querySelector('[name=sample_rate_hz],[name=recording_best_effort]'),null);
   assert.equal(view.revision(),'saved-revision');dom.window.close();
 });
 
@@ -187,4 +188,70 @@ test('sensor editor omits saved/effective state before and after saving',async()
   assert.equal(document.querySelector('.notice').hidden,false);
   assert.equal(document.querySelector('.notice').classList.contains('alert-ok'),true);
   assert.match(document.querySelector('.notice').textContent,/Saved/);dom.window.close();
+});
+
+test('sensor actions reject a changed first response before targeting a cached active profile',async()=>{
+  const api={read:async()=>({configuration_revision:'new-revision',sensors:[{index:0,sensor_id:'fork',name:'Fork',muted:false}]})};
+  const {ctx,dom}=context(api,{recording_profile:{id:'old-profile'},configuration_revision:'old-revision',sensor_count:1,sensor_types:[]});
+  await assert.rejects(sensors(ctx),/changed during loading/);
+  assert.equal(document.querySelectorAll('tbody tr').length,0);
+  dom.window.close();
+});
+
+test('adding a shared sensor requests server identity and works without secure-context browser APIs',async()=>{
+  const writes=[];
+  const api={read:async()=>({configuration_revision:'one',sensors:[]}),write:async(path,data,revision)=>{writes.push({path,data,revision});return {accepted:true,applied:true,configuration_revision:'two'};}};
+  const {ctx,dom}=context(api,{recording_profile:{id:'road'},configuration_revision:'one',sensor_count:0,sensor_types:[{type:'analog_pot',label:'Pot'}]});
+  await sensors(ctx);
+  document.querySelector('[name=Name]').value='Fork';
+  document.querySelector('form').dispatchEvent(new dom.window.Event('submit',{cancelable:true,bubbles:true}));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(writes[0].data.operation,'add_installation');
+  assert.equal(writes[0].data.installation.name,'Fork');
+  assert.equal('sensor_id' in writes[0].data,false);
+  dom.window.close();
+});
+
+
+test('orientation status cannot authorize stale installation fields',async()=>{
+  const writes=[];
+  const api={read:async path=>path==='/api/config/v2/catalogue'?{configuration_revision:'displayed-A',sensors:[{id:'frame',name:'Displayed name',type:'bmi270_imu_i2c',parameters:{}}]}:
+    path.includes('sensor-types')?{sensor_types:[{params:[]}]}:{configuration_revision:'other-client-B',sensor_id:'frame',phase:'saved'},
+    write:async(path,data,revision)=>{writes.push({path,data,revision});return {accepted:true,applied:true,configuration_revision:'saved-C'};}};
+  const {ctx,dom}=context(api,{recording_profile:{id:'road'}});const view=await sensor(ctx,'frame');
+  [...document.querySelectorAll('button')].find(button=>button.textContent==='Refresh capture status').click();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(view.revision(),'displayed-A');assert.equal(document.querySelector('[name=sensor_name]').value,'Displayed name');
+  document.querySelector('form').dispatchEvent(new dom.window.Event('submit',{bubbles:true,cancelable:true}));
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(writes[0].revision,'displayed-A');dom.window.close();
+});
+
+test('remote orientation remains pending through capture and cleanup without replaying mutation',async()=>{
+  let finishStatus,completed=false,captures=0;
+  const final=new Promise(resolve=>{finishStatus=resolve;});
+  const api={read:async path=>path==='/api/config/v2/catalogue'?{configuration_revision:'A',sensors:[{id:'frame',name:'Frame',type:'lsm6dso32x_imu',parameters:{}}]}:
+    path.includes('sensor-types')?{sensor_types:[{params:[]}]}:captures?final:{sensor_id:'frame',ready:true,configuration_revision:'A'},
+    write:async(path,data,revision)=>{assert.equal(revision,'A');if(data.action==='capture')captures++;return {sensor_id:'frame',operation:captures?7:0,busy:true,configuration_revision:'A'};}};
+  const {ctx,dom}=context(api,{recording_profile:{id:'road'}});
+  ctx.mutate=async(action,after)=>{const result=await action();await after?.(result);completed=true;return result;};
+  const view=await sensor(ctx,'frame');[...document.querySelectorAll('button')].find(button=>button.textContent==='Capture and save orientation').click();
+  await new Promise(resolve=>setImmediate(resolve));assert.equal(captures,1);assert.equal(completed,false);
+  assert.equal([...document.querySelectorAll('button')].find(button=>button.textContent==='Cancel capture').disabled,false);
+  finishStatus({sensor_id:'frame',operation:7,busy:false,cleanup_pending:false,saved:true,phase:'saved',configuration_revision:'B'});
+  await new Promise(resolve=>setTimeout(resolve,550));assert.equal(completed,true);assert.equal(captures,1);assert.equal(view.revision(),'A');dom.window.close();
+});
+
+
+test('lost calibration observation after acceptance is uncertain and never replays capture',async()=>{
+  let captures=0,failure;
+  const api={read:async path=>{
+    if(path==='/api/config/v2/catalogue')return {configuration_revision:'A',sensors:[{id:'frame',name:'Frame',type:'lsm6dso32x_imu',parameters:{}}]};
+    if(path.includes('sensor-types'))return {sensor_types:[{params:[]}]};
+    if(!captures)return {sensor_id:'frame',ready:true,configuration_revision:'A'};
+    throw new Error('Connection lost');
+  },write:async(path,data)=>{if(data.action==='capture')captures++;return {sensor_id:'frame',operation:captures?7:0,busy:true,configuration_revision:'A'};}};
+  const {ctx,dom}=context(api,{recording_profile:{id:'road'}});
+  ctx.mutate=async(action)=>{try{return await action();}catch(error){failure=error;}};
+  await sensor(ctx,'frame');[...document.querySelectorAll('button')].find(button=>button.textContent==='Capture and save orientation').click();
+  await new Promise(resolve=>setTimeout(resolve,550));assert.equal(captures,1);assert.equal(failure?.uncertain,true);dom.window.close();
 });

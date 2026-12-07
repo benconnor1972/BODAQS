@@ -1,3 +1,4 @@
+#include "IndependentAnalogCapture.h"
 #include "RecordingFeatures.h"
 #include "CpuOccupancy.h"
 #include "AnalogInputManager.h"
@@ -60,11 +61,13 @@ uint8_t s_scanRegisters[2][BODAQS_VARIABLE_ADC_SCAN?4:2][4]={};
 #if BODAQS_PRODUCTION_RECORDING
 struct RecordingScanState {
   LocalAnalogRecordingPlan plan;
+  IndependentAnalogCapture independent;
   AdcAcquisitionCadence::Due row;
   AnalogInputManager::CountPublisher publisher=nullptr;
   uint8_t failedAdcs=0;
 };
 RecordingScanState* s_recordingScan = nullptr; // Persistent, bounded START reservation.
+std::atomic<uint32_t> s_failedRecordingSources{0};
 #endif
 #if defined(ESP32)
 TaskHandle_t s_scanTask=nullptr; // Persistent, parked until priming completes.
@@ -677,7 +680,7 @@ bool acquireAndPublishChannel_(uint8_t adcIndex, uint8_t channel) {
 #if BODAQS_SCANNED_ADC_ACQUISITION
 bool concentratedScope_() {
 #if BODAQS_PRODUCTION_RECORDING
-  if (!s_recordingScan || s_recordingScan->plan.rateHz() != s_effectiveHz) return false;
+  if (!s_recordingScan || (!s_recordingScan->plan.independent() && s_recordingScan->plan.rateHz() != s_effectiveHz)) return false;
   for (unsigned adc = 0; adc < 2; ++adc) {
     if (!s_recordingScan->plan.mask(adc)) continue;
     const auto& dev = s_ads[adc];
@@ -855,11 +858,61 @@ void waitScanAppointment_(uint64_t deadlineUs) {
   if(elapsed>stats.maxUs)stats.maxUs=elapsed;
 }
 #endif
+#if BODAQS_PRODUCTION_RECORDING
+class IndependentAdsHardware final : public IndependentAnalogHardware {
+public:
+  bool start(uint8_t adc, uint8_t channel) override {
+    auto& dev = s_ads[adc]; auto& stats = s_timingStats.adc[adc]; ++stats.scanStarts;
+    const uint32_t began = micros();
+    const bool ok = adsWriteRegistersAndStart_(dev, 0, s_scanRegisters[adc][channel], 4);
+    TimingStats_record(stats.configUs, micros() - began);
+    if (!ok) { ++stats.scanReadFailures; ++stats.channel[channel].acquireFail; }
+    return ok;
+  }
+  AnalogConversionState poll(uint8_t adc, uint8_t channel, uint64_t startedUs, uint64_t nowUs, int32_t& counts, uint64_t& observedUs) override {
+    auto& dev = s_ads[adc]; auto& stats = s_timingStats.adc[adc];
+    // A preceding latched DRDY cannot authorize a read immediately after START.
+    // At 2000 SPS the current conversion requires at least the nominal period.
+    const bool ready = nowUs - startedUs >= 500 && digitalRead(uint8_t(dev.cfg.drdy_pin)) == (dev.cfg.drdy_active_low ? LOW : HIGH);
+    if (!ready) return AnalogConversionState::Pending;
+    alignas(4) const uint8_t tx[12] = {0x23,0,0,0,0,ADS1220_CMD_RDATA,0,0,0,0,0,0};
+    alignas(4) uint8_t rx[12]{}; const uint32_t began = micros();
+    if (!adsTransfer_(dev, tx, rx, 9)) { ++stats.scanReadFailures; ++stats.channel[channel].acquireFail; return AnalogConversionState::SharedFault; }
+    if (memcmp(rx + 1, s_scanRegisters[adc][channel], 4)) { ++stats.scanConfigFaults; ++stats.channel[channel].acquireFail; return AnalogConversionState::SharedFault; }
+    int32_t raw = (int32_t(rx[6]) << 16) | (int32_t(rx[7]) << 8) | rx[8];
+    if (raw & 0x00800000L) raw |= static_cast<int32_t>(0xFF000000UL);
+    counts = scaleRaw24ToEffectiveBits_(raw, dev.cfg.effective_bits);
+    observedUs = static_cast<uint64_t>(esp_timer_get_time());
+    publishCachedSample_(adc, channel, counts, true);
+    ++stats.scanReads; ++stats.channel[channel].acquireOk;
+    TimingStats_record(stats.readUs, micros() - began);
+    return AnalogConversionState::Complete;
+  }
+  bool gpio(int16_t pin, int32_t& counts, uint64_t& observedUs) override {
+    counts = analogRead(uint8_t(pin)); observedUs = static_cast<uint64_t>(esp_timer_get_time()); return true;
+  }
+};
+void waitIndependentAppointment_(uint64_t deadlineUs) {
+  (void)esp_timer_stop(s_scanAppointmentTimer);
+  if (!s_scanRun.load() || s_scanFault.load()) return;
+  const uint64_t nowUs = static_cast<uint64_t>(esp_timer_get_time());
+  if (deadlineUs <= nowUs) return;
+  if (deadlineUs != UINT64_MAX && esp_timer_start_once(s_scanAppointmentTimer, deadlineUs - nowUs) != ESP_OK) { s_scanFault.store(true); return; }
+  // DRDY is a reason to re-evaluate completion, not to start early acquisition.
+  (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+  (void)esp_timer_stop(s_scanAppointmentTimer);
+}
+#endif
 void concentratedTask_(void*) {
 #if BODAQS_PRODUCTION_RECORDING
   for (;;) {
     (void)ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     if (!(s_timingWorkers.load(std::memory_order_acquire) & 1u)) continue;
+    const bool independent = s_recordingScan->plan.independent();
+    uint32_t timeoutUs = 5000;
+    for (unsigned adc = 0; adc < 2; ++adc) if (s_recordingScan->plan.mask(adc)) timeoutUs = conversionTimeoutUs_(s_ads[adc]);
+    if (independent && !s_recordingScan->independent.begin(s_recordingScan->plan, static_cast<uint64_t>(esp_timer_get_time()), timeoutUs)) s_scanFault.store(true);
+    IndependentAdsHardware independentHardware;
     uint8_t pending[2] = {255, 255};
     for (unsigned adc = 0; adc < 2; ++adc) {
       if (!s_recordingScan->plan.mask(adc)) continue;
@@ -871,7 +924,7 @@ void concentratedTask_(void*) {
       attachInterruptArg(uint8_t(dev.cfg.drdy_pin), adsReadyIsr_, &dev,
                          dev.cfg.drdy_active_low ? FALLING : RISING);
       dev.asyncRunning = true; s_timingStats.adc[adc].asyncRunning = true;
-      if (s_scanRun.load() && !adsWriteRegistersAndStart_(dev, 0, s_scanRegisters[adc][pending[adc]], 1))
+      if (!independent && s_scanRun.load() && !adsWriteRegistersAndStart_(dev, 0, s_scanRegisters[adc][pending[adc]], 1))
         s_scanFault.store(true);
     }
     AdcAcquisitionCadence cadence;
@@ -879,6 +932,27 @@ void concentratedTask_(void*) {
       s_scanFault.store(true);
     while (s_scanRun.load() && !s_scanFault.load()) {
       const uint64_t now = static_cast<uint64_t>(esp_timer_get_time());
+      if (independent) {
+        const auto publisher = [](void*, uint8_t index, int32_t counts, uint64_t observed, uint16_t status, uint32_t sequence, uint64_t began) {
+          if (s_recordingScan->publisher && s_scanRun.load()) s_recordingScan->publisher(index, counts, observed, status, sequence, began);
+        };
+        if (!s_recordingScan->independent.service(now, independentHardware, publisher, nullptr)) { s_scanFault.store(true); break; }
+        const uint8_t failed = s_recordingScan->independent.failedAdcs();
+        for (unsigned adc = 0; adc < 2; ++adc) if ((failed & (1u << adc)) && !(s_recordingScan->failedAdcs & (1u << adc))) {
+          auto& stats = s_timingStats.adc[adc]; ++stats.scanWaitTimeouts; ++stats.waitTimeouts;
+          stats.sourceTimedOut = true; stats.firstTimeoutTickUs = micros(); stats.failedChannelMask = s_recordingScan->plan.mask(adc);
+          for (unsigned channel = 0; channel < 4; ++channel) s_ads[adc].cachedValid[channel] = false;
+        }
+        s_recordingScan->failedAdcs = failed;
+        uint32_t failedSensors=0;
+        for(unsigned field=0;field<s_recordingScan->plan.inputs();++field) {
+          const auto& input=s_recordingScan->plan.column(field);
+          if(input.external && input.sensorIndex<32 && (failed&(1u<<input.adc)))failedSensors|=uint32_t{1}<<input.sensorIndex;
+        }
+        s_failedRecordingSources.fetch_or(failedSensors,std::memory_order_release);
+        waitIndependentAppointment_(s_recordingScan->independent.nextDeadline());
+        continue;
+      }
       const auto due = cadence.claim(now);
       for (unsigned adc = 0; adc < 2; ++adc) {
         if (!(due.adcMask & (1u << adc)) || (s_recordingScan->failedAdcs & (1u << adc))) continue;
@@ -1262,6 +1336,7 @@ void adcTaskFn_(void* arg) {
 namespace AnalogInputManager {
 
 #if BODAQS_PRODUCTION_RECORDING
+uint32_t failedRecordingSources() {return s_failedRecordingSources.load(std::memory_order_acquire);}
 bool setRecordingPlan(const LocalAnalogRecordingPlan& plan, CountPublisher publisher) {
   if (!plan.rateHz() || s_scanSession || s_timingWorkers.load(std::memory_order_acquire)) return false;
   for (unsigned field = 0; field < plan.inputs(); ++field)
@@ -1274,6 +1349,7 @@ bool setRecordingPlan(const LocalAnalogRecordingPlan& plan, CountPublisher publi
   s_recordingScan->plan = plan;
   s_recordingScan->row = {};
   s_recordingScan->failedAdcs=0;
+  s_failedRecordingSources.store(0,std::memory_order_release);
   s_recordingScan->publisher=publisher;
   for (unsigned adc = 0; adc < 2; ++adc) {
     auto& dev = s_ads[adc];
@@ -1289,7 +1365,7 @@ bool setRecordingPlan(const LocalAnalogRecordingPlan& plan, CountPublisher publi
 }
 unsigned rawRecordingColumns() { return s_recordingScan ? s_recordingScan->plan.columns() : 0; }
 bool activateRecordingPlan() {
-  if (!s_scanSession || !s_recordingScan || !s_scanTask || !s_scanRowCapture ||
+  if (!s_scanSession || !s_recordingScan || !s_scanTask || (!s_recordingScan->plan.independent() && !s_scanRowCapture) ||
       s_scanFault.load() || s_timingWorkers.load(std::memory_order_acquire)) return false;
   s_scanRun.store(true);
   s_timingWorkers.fetch_or(1u, std::memory_order_release);
@@ -1370,7 +1446,7 @@ bool captureRawPair(RawAdcRecord& record,uint64_t& capturedUs) {
     if(fieldStatus & RawAdcRecording::kSensorError) counts=RawAdcRecording::kMissingCount;
     if(source.primary) {record.counts[output++]=counts;record.status|=fieldStatus;}
     if(s_recordingScan->publisher)
-      s_recordingScan->publisher(source.sensorIndex,counts,record.tick,fieldStatus,record.sequence);
+      s_recordingScan->publisher(source.sensorIndex,counts,now,fieldStatus,record.sequence,now);
   }
   return true;
 #else
@@ -1498,6 +1574,15 @@ void begin(const board::BoardProfile& board) {
              (unsigned)cfg.effective_bits);
   }
   resetTimingStats_();
+}
+
+bool gpioAvailable(int16_t pin) {
+  if (pin < 0 || pin > 255) return false;
+#if defined(ESP32)
+  return digitalPinToAnalogChannel(uint8_t(pin)) >= 0;
+#else
+  return true;
+#endif
 }
 
 bool available(uint8_t ain) {

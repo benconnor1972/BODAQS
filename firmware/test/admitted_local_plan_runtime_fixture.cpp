@@ -3,17 +3,10 @@
 #include <cstddef>
 #include <cstdio>
 #include <array>
-constexpr uint8_t MAX_SENSORS=4;
+#include "ConfigManager.h"
+#include "SensorCaptureChoice.h"
 namespace LoggerLimits {constexpr uint16_t kMaxDynamicColumns=16;}
-enum class SensorType {Native,LSM6DSO32XImu};
-enum class LogFormat {BodaqsMultiStreamBinary};
-struct SensorSpec {bool mutedDefault=false;SensorType type=SensorType::Native;};
-struct LoggerConfig {
-  bool recordingBestEffort=true;LogFormat logFormat=LogFormat::BodaqsMultiStreamBinary;
-  std::array<SensorSpec,2> specs;
-  uint8_t sensorCount() const {return specs.size();}
-  bool getSensorSpec(uint8_t index,SensorSpec& spec) const {if(index>=specs.size())return false;spec=specs[index];return true;}
-};
+// ACTUAL_CONFIG_ACCESS
 struct SensorAssignment {enum class Kind {I2C,NodeImu};Kind kind=Kind::I2C;};
 namespace board {static void* gBoard=nullptr;}
 SensorAssignment sensorAssignment(const SensorSpec& spec,void*) {
@@ -51,7 +44,7 @@ uint16_t dynamicColumnCount(bool) {return 0;}
 // ACTUAL_PLAN
 }
 int main() {
-  LoggerConfig cfg;char error[128]{};
+  LoggerConfig cfg;cfg.sensorN=2;cfg.recordingBestEffort=true;char error[128]{};
   assert(SensorManager::validateLoggingStart(cfg,500,error,sizeof error));
   assert(SensorManager::first.prepares==1 && SensorManager::second.prepares==0);
   assert(SensorManager::first.validations==1 && SensorManager::second.validations==0);

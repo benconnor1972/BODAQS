@@ -9,7 +9,7 @@ import tempfile
 from runtime_test_helpers import definition
 
 COMMON = (
-    'onLoggingStart', 'onLoggingStop', 'onLoggingFinalized', 'startLoggingSession',
+    'beginCalibration','updateCalibration','finishCalibration','onLoggingStart', 'onLoggingStop', 'onLoggingFinalized', 'startLoggingSession',
     'asyncAcquire', 'asyncSchedulerStarting', 'asyncSchedulerStopped', 'asyncMissedServiceSlots',
     'asyncTargetRateHz', 'readRegBytesLocked_', 'readOutputBlock_', 'readDiagnostics_',
     'refreshDiagnostics_', 'maybeWarnDiagnostics_', 'readRawAngle_', 'readRawAngleOnce_',
@@ -42,10 +42,12 @@ def main():
             if family=='as5600':
                 helpers+='\n'+definition(source,'uint16_t decode12_(')+'\n'+definition(source,'uint16_t decode16_(')
             names=list(COMMON)
+            if family=='as5048b':names+=['probe_']
             if family=='as5600':
                 names += ['readRawAngleBytesLocked_','writeRegBytesLocked_','readAngleRegister_',
                           'applyVolatileConfig_','maybeApplyVolatileConfig_','readDeviceConfig_',
                           'maybeRefreshDeviceConfig_','primaryFromRaw_','enqueueBdqV2Record_']
+            helpers+='\n'+definition(source,'const char* directionName_(')
             methods=[]
             for name in names:
                 match=re.search(r'^[\w:<>]+ '+cls+r'::'+name+r'\(',source,re.M)
@@ -67,6 +69,9 @@ def main():
 #endif
             }''')
             fixture=(root/'test/rotary_sensor_runtime_fixture.cpp').read_text().replace('// ACTUAL_CLASS',header).replace('// ACTUAL_HELPERS',helpers).replace('// ACTUAL_METHODS','\n'.join(methods))
+            base=(root/'src/Sensor.h').read_text(encoding='utf-8')
+            fixture='#include "As5600RecoverySettings.h"\n'+fixture.replace('// ACTUAL_FAILURE_STATE',
+                definition(base,'  void noteRecordingFailure() const')+'\n  mutable std::atomic<bool> recordingFailure_{false};')
             if family=='as5600':
                 fixture=fixture.replace('// ACTUAL_HELPERS',definition(source,'void recordRuntimeTiming_('))
             cpp=folder/(family+'.cpp');cpp.write_text(fixture,encoding='utf-8')

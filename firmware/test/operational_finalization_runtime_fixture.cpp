@@ -7,6 +7,7 @@
 #include <strings.h>
 #include <cstdio>
 #include <string>
+namespace ConfigManager {struct Configuration {bool recordingBestEffort=false;}; inline const Configuration& get(){static Configuration config;return config;}}
 struct BdqLogEndInfo {
  const char* stopReason="user_request"; const char* stopTriggerEvent="operator";
  uint32_t stopUptimeMs=5000,samplesDropped=3,missedSampleSlots=7;

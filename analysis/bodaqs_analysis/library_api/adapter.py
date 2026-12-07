@@ -767,7 +767,7 @@ class LibraryAdapter:
             warnings.extend(response.get("warnings") or [])
         return {
             "schema": SIGNAL_QUERY_SCHEMA,
-            "version": QUERY_VERSION,
+            "version": 2 if any(item.get("data_layout") == "native_multistream_v1" for item in sessions) else QUERY_VERSION,
             "encoding": "json_arrays",
             "sessions": sessions,
             "warnings": warnings,
@@ -1934,6 +1934,11 @@ class LibraryAdapter:
         run_id = str(session_ref.get("run_id") or "")
         session_id = str(session_ref.get("session_id") or "")
         if kind == "signals":
+            meta = store.read_json(store.path_session_meta(run_id, session_id))
+            if meta.get("data_layout") == "native_multistream_v1":
+                dependency = self._gps_points_artifact_dependency(library_id, session_ref)
+                dependency["native_processing_version"] = 1
+                return dependency
             return {
                 "files": [
                     self._file_fingerprint(store.path_session_meta(run_id, session_id), root=library_root),

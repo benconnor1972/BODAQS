@@ -14,7 +14,7 @@ def main():
         work=Path(temporary);write_arduino(work,root);card=work/'card';card.mkdir()
         for index in range(83):(card/f'file-{index:02}.bdq').write_bytes(b'BDQ\x00\xff'+bytes([index]))
         stubs={
-            'ConfigManager.h':'#include "StorageFilesystem.h"\nclass ConfigManager {public:static bool configurationMutable(){return !WebTest::locked;}};',
+            'ConfigManager.h':'#include "StorageFilesystem.h"\nclass ConfigManager {public:static bool idleForStorageChanges(){return !WebTest::locked;}};',
             'LoggingManager.h':'',
             'StorageManager.h':'inline bool StorageManager_recordingIoPending(){return false;}',
             'UploadModeManager.h':'#include "StorageFilesystem.h"\nnamespace UploadModeManager {inline bool isActive(){return WebTest::uploadMode;}}',
@@ -24,6 +24,7 @@ def main():
 #include "StorageFilesystem.h"
 #include "WebServer.h"
 namespace HttpFileSender {
+inline void abortResponse(WebServer& server){server.client().stop();}
 inline bool responseOpen(WebServer& server){return !server.closed;}
 inline bool writeResponseChunk(WebServer& server,const void* data,size_t length){server.body.concat((const char*)data,length);return !server.closed;}
 inline bool sendSdFile(WebServer& server,const String& path,const String& type,const String&,const String&) {
@@ -86,6 +87,12 @@ int main(int,char** argv) {
  server.request("/download",HTTP_GET,{{"path","/file-02.bdq"}});assert(server.code==200);
  const uint8_t expected[]={0x42,0x44,0x51,0,0xff,2};
  assert(server.body.length()==sizeof(expected) && !memcmp(server.body.c_str(),expected,sizeof(expected)));
+ std::filesystem::create_directory(WebTest::root/"config");
+ std::ofstream(WebTest::root/"config/loggercfg.json")<<"committed configuration";
+ mutate(server,"{\"action\":\"delete\",\"directory\":\"/config\",\"paths\":[\"/config/loggercfg.json\"]}");assert(server.code==400);
+ assert(std::filesystem::exists(WebTest::root/"config/loggercfg.json"));
+ mutate(server,"{\"action\":\"rmdir\",\"path\":\"/config\"}");assert(server.code==400);
+ server.request("/download",HTTP_GET,{{"path","/config/loggercfg.json"}});assert(server.code==409);
  assert(StorageFilesystem::ownership().requestExternal());server.request("/api/ui/files",HTTP_GET,{{"path","/"}});assert(server.code==503);
  std::cout<<"File HTTP: paginated real directory, changed snapshot, partial deletion, locks, namespace aliases, individual download and retired ZIP route passed\n";
 }

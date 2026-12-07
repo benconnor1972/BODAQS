@@ -4,7 +4,8 @@
 #include <strings.h>
 #include "CanImuInstallation.h"
 
-// Idle editor. ParamPacks alias shared storage; snapshot until persistence succeeds.
+// Idle editor with independently owned rollback values. Accepts both legacy
+// parameter views and independently owned candidates until persistence succeeds.
 // Web edits transfer the snapshot to a main-loop apply job after replying.
 class SensorConfigEdit {
 public:
@@ -22,6 +23,10 @@ public:
   static bool migrateLegacyRemoteImu(SensorSpec& spec, const char* type,
       const char* profile, char* error, size_t capacity);
   bool ready() const { return state_ != nullptr; }
+  // Lazily allocated independent candidate; nullptr on allocation failure.
+  LoggerConfig* candidate();
+  bool appendSensor(SensorType type, const char* name);
+  bool deleteSensor(uint8_t index);
   bool runtimeRebuilt() const { return runtimeRebuilt_; }
   Result commit(const LoggerConfig& config, char* error, size_t capacity, bool deferRuntime = false);
   static bool applicationPending();

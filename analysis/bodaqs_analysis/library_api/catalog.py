@@ -20,6 +20,7 @@ from bodaqs_analysis.artifacts import (
 )
 from bodaqs_analysis.gps_semantics import resolve_gps_columns
 from bodaqs_analysis.route_geometry import denoise_route_coordinates
+from bodaqs_analysis.native_streams import continuous_intervals
 
 from .errors import InvalidRequestError
 from .ids import derive_object_id, make_session_key, make_session_ref_id
@@ -204,6 +205,9 @@ def _build_session_catalog_row(
         session_meta=session_meta,
         session_manifest=session_manifest,
     )
+    if session_meta.get("data_layout") == "native_multistream_v1":
+        from bodaqs_analysis.native_streams import native_summary
+        session_manifest={**session_manifest, "summary": {**session_manifest.get("summary", {}), **native_summary({"meta":session_meta})}}
     row = {
         "schema": SESSION_CATALOG_ROW_SCHEMA,
         "version": SESSION_CATALOG_ROW_VERSION,
@@ -422,7 +426,7 @@ def get_session_gps_points(
         best["source"]["gps_source_policy"] = source_selection.get("policy")
     response = {
         "schema": SESSION_GPS_POINTS_SCHEMA,
-        "version": SESSION_GPS_POINTS_VERSION,
+        "version": 2 if session_meta.get("data_layout") == "native_multistream_v1" else SESSION_GPS_POINTS_VERSION,
         "library_id": library_id,
         "session": dict(session_ref),
         "present": bool(best["points"]),
@@ -432,7 +436,18 @@ def get_session_gps_points(
         "warnings": best["warnings"],
     }
     if include_route_geometry:
-        response["route_geometry"] = denoise_route_coordinates(best["points"])
+        if session_meta.get("data_layout") == "native_multistream_v1":
+            groups = {}
+            for point in best["points"]:
+                groups.setdefault(point.get("continuity_segment"), []).append(point)
+            segments = [denoise_route_coordinates(points) for points in groups.values()]
+            response["route_geometry"] = {"status": "succeeded" if any(item["status"] == "succeeded" for item in segments) else "unavailable",
+                "geometry_type": "MultiLineString", "segments": segments,
+                "coordinates": segments[0]["coordinates"] if len(segments) == 1 else [],
+                "point_count": sum(item["point_count"] for item in segments),
+                "length_m": sum(item["length_m"] for item in segments)}
+        else:
+            response["route_geometry"] = denoise_route_coordinates(best["points"])
     return response
 
 
@@ -453,7 +468,8 @@ def _gps_source_summary(
         source_info=source_info,
         session_duration_s=session_duration_s,
     )
-    if persisted is not None:
+    native = metadata.get("data_layout") == "native_multistream_v1"
+    if persisted is not None and not native:
         return persisted
 
     known_columns = _parquet_columns(dataframe_path)
@@ -471,6 +487,8 @@ def _gps_source_summary(
     columns = [time_col, latitude_col, longitude_col]
     if elevation_col:
         columns.append(elevation_col)
+    if native:
+        columns.extend(_native_gps_evidence_columns(metadata, known_columns))
     columns = [column for column in dict.fromkeys(columns) if known_columns is None or column in known_columns]
     warnings: list[str] = []
     try:
@@ -520,6 +538,14 @@ def _gps_source_summary(
         lat.loc[valid_position].to_list(),
         lon.loc[valid_position].to_list(),
     )
+    native_runs = None
+    if native:
+        native_runs = _native_gps_runs(df, metadata, time_col, latitude_col, longitude_col)
+        native_runs[~valid_position.to_numpy(dtype=bool)] = -1
+        valid_position &= native_runs >= 0
+        point_count = int(valid_position.sum())
+        route_distance_m = sum(_gps_route_distance_m(lat.loc[native_runs == run].to_list(), lon.loc[native_runs == run].to_list()) or 0.
+                               for run in sorted(set(native_runs) - {-1}))
     position_bbox = _gps_position_bbox(
         lat.loc[valid_position].to_list(),
         lon.loc[valid_position].to_list(),
@@ -535,6 +561,10 @@ def _gps_source_summary(
     max_gap_s = max(gaps) if gaps else None
     nominal_sample_rate_hz = (1.0 / median_gap_s) if median_gap_s and median_gap_s > 0 else None
     coverage_ratio = _gps_coverage_ratio(times, session_duration_s, gap_threshold_s=GPS_GAP_THRESHOLD_S)
+    if native_runs is not None:
+        covered = sum(float(pd.to_numeric(df.loc[native_runs == run, time_col], errors="coerce").diff().dropna().sum())
+                      for run in sorted(set(native_runs) - {-1}))
+        coverage_ratio = min(1., covered/session_duration_s) if session_duration_s > 0 else None
     gap_count_over_threshold = sum(1 for gap in gaps if gap > GPS_GAP_THRESHOLD_S)
 
     return {
@@ -634,6 +664,9 @@ def _gps_point_source_candidate(
     read_columns = [time_col, latitude_col, longitude_col]
     if elevation_col:
         read_columns.append(elevation_col)
+    native = metadata.get("data_layout") == "native_multistream_v1"
+    if native:
+        read_columns.extend(_native_gps_evidence_columns(metadata, known_columns))
     read_columns = [
         column
         for column in dict.fromkeys(read_columns)
@@ -676,6 +709,9 @@ def _gps_point_source_candidate(
     lat = pd.to_numeric(df[latitude_col], errors="coerce")
     lon = pd.to_numeric(df[longitude_col], errors="coerce")
     valid = lat.notna() & lon.notna()
+    if native:
+        df["_coverage_run"] = _native_gps_runs(df, metadata, time_col, latitude_col, longitude_col)
+        valid &= df["_coverage_run"] >= 0
     if time_col in df.columns:
         time_values = pd.to_numeric(df[time_col], errors="coerce")
         valid = valid & time_values.notna()
@@ -721,7 +757,8 @@ def _gps_point_source_candidate(
 
     if time_col in filtered.columns:
         filtered[time_col] = pd.to_numeric(filtered[time_col], errors="coerce")
-        filtered = filtered.sort_values(time_col)
+        if not native:
+            filtered = filtered.sort_values(time_col)
     filtered[latitude_col] = pd.to_numeric(filtered[latitude_col], errors="coerce")
     filtered[longitude_col] = pd.to_numeric(filtered[longitude_col], errors="coerce")
     if elevation_col and elevation_col in filtered.columns:
@@ -747,6 +784,7 @@ def _gps_point_source_candidate(
                 "longitude": float(row[longitude_col]),
                 "latitude": float(row[latitude_col]),
                 "elevation_m": elevation_m,
+                **({"continuity_segment": int(row["_coverage_run"])} if native else {}),
             }
         )
 
@@ -777,6 +815,30 @@ def _gps_point_source_candidate(
         "points": points,
         "warnings": warnings,
     }
+
+
+def _native_gps_evidence_columns(metadata, known_columns):
+    fields = {"clock_epoch", "continuity_segment", "tracking_epoch", "status_flags"}
+    resolved = resolve_gps_columns(metadata, known_columns=set(known_columns) if known_columns is not None else None)
+    if resolved is not None:
+        fields.update(field for field in (resolved.valid, resolved.fresh) if field)
+    return sorted(field for field in fields if known_columns is None or field in known_columns)
+
+
+def _native_gps_runs(frame, metadata, time_col, latitude_col, longitude_col):
+    source = frame.rename(columns={time_col: "time_s"}) if time_col != "time_s" else frame.copy()
+    columns = resolve_gps_columns(metadata, known_columns=set(frame))
+    if columns is not None:
+        for field in (columns.valid, columns.fresh):
+            if field and field in source:
+                source.loc[pd.to_numeric(source[field], errors="coerce") != 1, [latitude_col, longitude_col]] = np.nan
+    invalid_coordinates = (~pd.to_numeric(source[latitude_col], errors="coerce").between(-90, 90) |
+                           ~pd.to_numeric(source[longitude_col], errors="coerce").between(-180, 180))
+    source.loc[invalid_coordinates, [latitude_col, longitude_col]] = np.nan
+    groups = np.full(len(source), -1, dtype=int)
+    for number, run in enumerate(continuous_intervals(source, [latitude_col, longitude_col])):
+        groups[run] = number
+    return groups
 
 
 def _gps_stream_names(
@@ -1182,6 +1244,10 @@ def _session_time_bounds(
     *,
     dataframe_path: Path,
 ) -> tuple[float | None, float | None]:
+    from bodaqs_analysis.native_streams import is_native, acquisition_window
+    metadata = _read_json_object(dataframe_path.with_name("meta.json")) or {}
+    if is_native({"meta": metadata}):
+        return acquisition_window({"meta": metadata}) or (None, None)
     summary = session_manifest.get("summary")
     if isinstance(summary, Mapping):
         start = _number_or_none(summary.get("t_start_s"))
@@ -1257,13 +1323,9 @@ def _available_signals(
     implemented.
     """
     out: list[dict[str, Any]] = []
-    _append_stream_signals(
-        out,
-        metadata=session_meta,
-        dataframe_path=store.path_session_df(run_id, session_id),
-        stream_name="primary",
-        stream_kind="primary",
-    )
+    if session_meta.get("data_layout") != "native_multistream_v1":
+        _append_stream_signals(out, metadata=session_meta,
+            dataframe_path=store.path_session_df(run_id, session_id), stream_name="primary", stream_kind="primary")
 
     secondary = session_meta.get("secondary_streams")
     if not isinstance(secondary, Mapping):

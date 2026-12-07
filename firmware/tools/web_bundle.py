@@ -12,7 +12,8 @@ import re
 import tarfile
 
 
-CAPABILITIES = ["config", "sensors", "files", "orientation"]
+CAPABILITIES = ["config", "sensors", "files", "orientation", "recording_profiles"]
+CONFIG_API_VERSION = 2
 MAX_FILES = 32
 MAX_MANIFEST = 8192
 MAX_FILE = 4 * 1024 * 1024
@@ -38,9 +39,12 @@ def build(source, output, version):
         if path.is_symlink() or not safe_path(name) or name.lower() == "manifest.json" or path.stat().st_size > MAX_FILE:
             raise ValueError(f"unsupported asset: {name}")
         entries.append(dict(path=name, size=path.stat().st_size, sha256=hashlib.sha256(path.read_bytes()).hexdigest()))
-    digest = hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()[:10]
+    compatibility = dict(api_min=1, api_max=1, config_api_min=CONFIG_API_VERSION,
+                         config_api_max=CONFIG_API_VERSION, requires=CAPABILITIES)
+    digest = hashlib.sha256(json.dumps(dict(files=entries, **compatibility), sort_keys=True).encode()).hexdigest()[:10]
     bundle = f"{version}-{digest}"
     manifest = dict(schema="bodaqs.web.v1", bundle=bundle, api_min=1, api_max=1,
+                    config_api_min=CONFIG_API_VERSION, config_api_max=CONFIG_API_VERSION,
                     requires=CAPABILITIES, files=entries)
     if any(len(bundle) + 1 + len(entry["path"]) > 95 for entry in entries):
         raise ValueError("bundle prefix and asset path exceed 95 bytes")
@@ -75,6 +79,8 @@ def verify(path):
             raise ValueError("invalid bundle identifier")
         if manifest["schema"] != "bodaqs.web.v1" or not manifest["api_min"] <= 1 <= manifest["api_max"]:
             raise ValueError("incompatible manifest")
+        if not manifest.get("config_api_min", 0) <= CONFIG_API_VERSION <= manifest.get("config_api_max", 0):
+            raise ValueError("incompatible configuration contract")
         if not set(manifest["requires"]).issubset(CAPABILITIES):
             raise ValueError("unsupported capability")
         entries = manifest["files"]

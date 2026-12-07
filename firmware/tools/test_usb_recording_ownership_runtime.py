@@ -24,6 +24,11 @@ def main():
 #include <cstring>
 #include <cstdio>
 #include <memory>
+#include <atomic>
+#include "ConfigManager.h"
+#include "CalibrationActivity.h"
+namespace {std::atomic<bool> s_profileChangePending{false};}
+// ACTUAL_PROFILE_FLAG
 #include "RecordingLifecycle.h"
 #include "ImuInstallationLock.h"
 #include "StorageOwnership.h"
@@ -118,6 +123,9 @@ int main(){
   assert(!StorageManager_requestExternalAccess());
  }
  s_lifecycle.publish(RecordingLifecycle::State::Completed);
+ s_profileChangePending=true;
+ assert(!UploadModeManager::canEnter() && !UploadModeManager::enter() && !StorageManager_prepareForShutdown());
+ s_profileChangePending=false;
  ImuInstallation::captureBusy=true;
  assert(!UploadModeManager::canEnter() && !UploadModeManager::enter());
  assert(!StorageManager_requestExternalAccess());
@@ -170,7 +178,9 @@ int main(){
  puts("USB/recording ownership: preparation, retirement, I/O, handoff, open transfer and reclaim passed");
 }
 '''
-    fixture = fixture.replace('// LOCK',definition(logging,'bool LoggingManager::configurationLocked(').replace('bool LoggingManager::','bool '))
+    config=(root/'src/ConfigManager.cpp').read_text(encoding='utf-8')
+    fixture=fixture.replace('// ACTUAL_PROFILE_FLAG',definition(config,'bool ConfigManager::profileChangePending('))
+    fixture = fixture.replace('// LOCK','\n'.join(definition(logging,sig).replace('bool LoggingManager::','bool ') for sig in ('bool LoggingManager::recordingOrHandoffBusy(', 'bool LoggingManager::configurationLocked(')))
     fixture = fixture.replace('// REQUEST',definition(storage,'bool StorageManager_requestExternalAccess('))
     fixture = fixture.replace('// SHUTDOWN',definition(storage,'bool StorageManager_prepareForShutdown('))
     fixture = fixture.replace('// UPLOAD',upload)

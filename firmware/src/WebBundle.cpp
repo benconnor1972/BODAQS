@@ -7,6 +7,7 @@
 #include "UploadModeManager.h"
 #include "WiFiManager.h"
 #include "PowerManager.h"
+#include "ConfigurationProtocol.h"
 #include <ArduinoJson.h>
 #include <mbedtls/sha256.h>
 #include <new>
@@ -73,10 +74,13 @@ bool loadManifest(const String& directory, const String& id, JsonDocument& manif
   if (result || manifest["schema"] != "bodaqs.web.v1" || manifest["bundle"].as<String>() != id ||
       !manifest["api_min"].is<unsigned>() || !manifest["api_max"].is<unsigned>() ||
       manifest["api_min"].as<unsigned>() > 1 || manifest["api_max"].as<unsigned>() < 1 ||
+      !manifest["config_api_min"].is<unsigned>() || !manifest["config_api_max"].is<unsigned>() ||
+      manifest["config_api_min"].as<unsigned>() > ConfigurationProtocol::version ||
+      manifest["config_api_max"].as<unsigned>() < ConfigurationProtocol::version ||
       !manifest["requires"].is<JsonArray>() || !manifest["files"].is<JsonArray>()) return false;
   for (JsonVariant capability : manifest["requires"].as<JsonArray>()) {
     const String name = capability.as<String>();
-    if (name != "config" && name != "sensors" && name != "files" && name != "orientation") return false;
+    if (name != "config" && name != "sensors" && name != "files" && name != "orientation" && name != "recording_profiles") return false;
   }
   const JsonArray files = manifest["files"].as<JsonArray>();
   if (!files.size() || files.size() > fileLimit) return false;

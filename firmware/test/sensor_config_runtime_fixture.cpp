@@ -65,7 +65,7 @@ uint32_t configurationReadinessBlockers(uint8_t) { return 0; }
 void scheduleConfigurationReconciliation() { ++reconciliations; }
 }
 namespace RemoteImuRecording { const ImuAdmission::Report& admission() {static ImuAdmission::Report report;return report;} }
-namespace LoggingManager { bool isRunning() { return recording; } bool isStarting() { return starting; } bool configurationLocked() { return recording || starting || SensorConfigEdit::applicationPending(); } void refreshConfigurationStatus() {} }
+namespace LoggingManager { bool isRunning() { return recording; } bool isStarting() { return starting; } bool recordingOrHandoffBusy() {return recording || starting || SensorConfigEdit::applicationPending();} bool configurationLocked() { return CalibrationActivity::busy() || recordingOrHandoffBusy(); } void refreshConfigurationStatus() {} }
 namespace UploadModeManager { bool isActive() { return upload; } }
 struct Sensor {
   bool mute = true;
@@ -86,7 +86,7 @@ bool shutdownSensors(char* error,size_t capacity) {
  if(!rebuildOk && error && capacity) snprintf(error,capacity,"Mock sensor shutdown failed");
  return rebuildOk;
 }
-void buildSensorsFromConfig(const LoggerConfig& cfg) { live.mute=cfg.sensors[0].mutedDefault; }
+bool buildSensorsFromConfig(const LoggerConfig& cfg, char* = nullptr, size_t = 0) { live.mute=cfg.sensors[0].mutedDefault; return true; }
 void applyConfig(const LoggerConfig&) {}
 Sensor* getConfiguredSensor(uint8_t index) {return index==0 && ConfigManager::get().sensorCount()?&live:nullptr;}
 enum class DiscoveryReason { ConfigurationChanged };
@@ -134,6 +134,26 @@ namespace CanMasterManager {void applyConfig(const LoggerConfig&) {}}
 
 int main() {
   ConfigManager::begin("loggercfg");
+  {
+    // Accessing a candidate must keep its parameters, not the live catalogue's.
+    ParamStore parameters;
+    LoggerConfig candidate;
+    candidate.sensorN = 1;
+    candidate.sensors[0].params.bind(&parameters);
+    assert(candidate.sensors[0].params.setInt("pin", 17));
+    SensorSpec selected;
+    long pin = 0;
+    assert(candidate.getSensorSpec(0, selected));
+    assert(selected.params.getInt("pin", pin) && pin == 17);
+    auto owned = std::make_unique<OwnedLoggerConfig>(candidate);
+    assert(candidate.sensors[0].params.setInt("pin", 29));
+    assert(owned->get().getSensorSpec(0, selected));
+    assert(selected.params.getInt("pin", pin) && pin == 17);
+    auto copy = std::make_unique<OwnedLoggerConfig>(*owned);
+    assert(selected.params.setInt("pin", 31));
+    assert(copy->get().getSensorSpec(0, selected));
+    assert(selected.params.getInt("pin", pin) && pin == 17);
+  }
   {
     // The list omits parameter bodies, but must retain physical input labels.
     auto label=[](SensorSpec& spec) {
@@ -283,10 +303,14 @@ int main() {
   {
     SensorConfigEdit edit;
     assert(edit.ready());
-    SensorSpec sp; ConfigManager::getSensorSpec(0, sp);
+    LoggerConfig* candidate = edit.candidate();
+    assert(candidate);
+    SensorSpec sp; assert(candidate->getSensorSpec(0, sp));
     sp.params.setInt("pin", 2);
+    SensorSpec unchanged; assert(ConfigManager::getSensorSpec(0, unchanged));
+    long pin = 0; assert(unchanged.params.getInt("pin", pin) && pin == 1);
     char error[160] = {};
-    assert(edit.commit(ConfigManager::get(), error, sizeof(error)) == SensorConfigEdit::Result::Applied);
+    assert(edit.commit(*candidate, error, sizeof(error)) == SensorConfigEdit::Result::Applied);
   }
   assert(rebuilds == 1);
   assert(!live.muted()); // Saved mute is authoritative after unrelated edits.
@@ -568,5 +592,42 @@ int main() {
   mockReset();mockSetArg("id","0");mockSetArg("plain",R"({"params":{"orient_plane":"xy","orient_normal_sign":-1}})");handleSensorPut_(srv);assert(mockLastStatus==200);
   assert(ConfigManager::getSensorSpec(0,native));bool orientationValid=true;native.params.getBool("orient_valid",orientationValid);assert(!orientationValid);
   const String validMount=disk;mockSetArg("plain",R"({"params":{"orient_normal_sign":0}})");handleSensorPut_(srv);assert(mockLastStatus==400 && disk==validMount);
+  {
+    ConfigManager::begin("loggercfg");
+    assert(ConfigManager::appendSensor(SensorType::AnalogPot, "first"));
+    assert(ConfigManager::appendSensor(SensorType::AnalogPot, "second"));
+    assert(ConfigManager::save(ConfigManager::get()));
+    Calibration first; first.capture_n = 11;
+    Calibration second; second.capture_n = 37;
+    assert(ConfigManager::saveCalibrationByIndex(0, first));
+    assert(ConfigManager::saveCalibrationByIndex(1, second));
+    ConfigManager::setCalAllowedByIndex(0, CAL_ZERO);
+    ConfigManager::setCalAllowedByIndex(1, CAL_RANGE);
+    {
+      SensorConfigEdit cancelled;
+      LoggerConfig* candidate = cancelled.candidate(); assert(candidate);
+      candidate->sensors[0].metadata->calibration.capture_n = 99;
+      assert(candidate->sensors[0].params.setInt("pin", 9));
+      Calibration active; assert(ConfigManager::loadCalibrationByIndex(0, active));
+      assert(active.capture_n == 11);
+      SensorSpec live; long pin = 0; assert(ConfigManager::getSensorSpec(0, live));
+      assert(live.params.getInt("pin", pin) && pin == 1);
+    }
+    Calibration unchanged; assert(ConfigManager::loadCalibrationByIndex(0, unchanged));
+    assert(unchanged.capture_n == 11);
+    {
+      SensorConfigEdit edit;
+      auto candidate = std::make_unique<OwnedLoggerConfig>(ConfigManager::get());
+      candidate->get().sensors[0] = candidate->get().sensors[1];
+      candidate->get().sensorN = 1;
+      char error[160] = {};
+      assert(edit.commit(candidate->get(), error, sizeof(error)) == SensorConfigEdit::Result::Applied);
+    }
+    Calibration retained;
+    assert(ConfigManager::loadCalibrationByIndex(0, retained) && retained.capture_n == 37);
+    assert(ConfigManager::calAllowedMaskByIndex(0) == CAL_RANGE);
+    assert(ConfigManager::reload());
+    assert(ConfigManager::loadCalibrationByIndex(0, retained) && retained.capture_n == 37);
+  }
   puts("sensor API: persistence, rollback, locks, desired/effective state, queued browser application and stale snapshots passed");
 }

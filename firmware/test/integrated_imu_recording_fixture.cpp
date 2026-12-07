@@ -14,6 +14,7 @@ namespace SensorConfigEdit { bool applicationPending() { return false; } }
 #define TRACE(...) do {} while(0)
 #define LOGGING_LOGI(...) do {} while(0)
 #define LOGGING_LOGW(...) do {} while(0)
+#define LOGGING_LOGE(...) do {} while(0)
 #define RTC_LOGW(...) do {} while(0)
 #define xTaskCreatePinnedToCore(...) do {} while(0)
 #include "RecordingLifecycle.h"
@@ -143,6 +144,8 @@ struct FileStorage final:RecordingStorageSink,BdqV2ByteSink {
 } storage;
 static RecordingStorageWorker worker(storage);
 bool StorageManager_startLog(){return worker.requestStart();}
+bool StorageManager_recordAcquisitionStart(uint64_t){return true;}
+bool StorageManager_recordAcquisitionStop(uint64_t,uint32_t){return true;}
 void StorageManager_stopLog(){worker.requestStop();}
 bool StorageManager_recordingReady(){return worker.recording();}
 bool StorageManager_recordingIoPending(){return worker.pending();}

@@ -2,6 +2,7 @@
 #include "BdqV2StreamSource.h"
 #include "BdqV2StreamQueue.h"
 #include "DynamicSpscQueue.h"
+#include "LoggerStreamTiming.h"
 #include <atomic>
 #include <string.h>
 
@@ -10,23 +11,24 @@
 class RotaryCountStream {
 public:
   struct Observation {
+    uint64_t hostUs=0;
     uint32_t sequence=0,tickUs=0,readFailures=0,diagnosticFailures=0;
     uint16_t raw=0,angle=0,deviceStatus=0,magnitude=0,status=0;
     uint8_t agc=0,validity=0; // 1=current RAW, 2=current ANGLE, 4=available diagnostics, 8=reused RAW.
   };
   bool begin(size_t capacity=512) {
-    if(active_ || queue_.size() || !queue_.allocate(capacity)) return false;
+    if(active_ || queue_.size() || !timing_.begin() || !queue_.allocate(capacity)) return false;
     enqueued_=0;dequeued_=0;dropped_=0;highWater_=0;capacity_=capacity;
     pendingStatus_=0;haveSequence_=false;active_=true;return true;
   }
   void stop() {active_=false;}
-  void finalizeSession() {if(!active_) queue_.clear();}
+  void finalizeSession() {if(!active_) {queue_.clear();timing_.finalize();}}
   size_t pendingRecords() const {return queue_.size();}
   size_t capacity() const {return capacity_.load();}
   BdqV2StreamQueueStats stats() const {
     BdqV2StreamQueueStats value;value.recordsEnqueued=enqueued_.load();
     value.recordsDequeued=dequeued_.load();value.recordsDropped=dropped_.load();
-    value.recordQueueHighWater=highWater_.load();return value;
+    value.recordQueueHighWater=highWater_.load();timing_.stats(value);return value;
   }
   void markGap() {pendingStatus_|=BdqV2Format::DiscontinuityBefore|BdqV2Format::TimingDegraded;}
   bool observe(const Observation& value) {
@@ -49,6 +51,7 @@ public:
       increment_(dropped_);pendingStatus_|=BdqV2Format::DiscontinuityBefore|BdqV2Format::ProducerQueueDropBefore;
       return false;
     }
+    timing_.observe(value.tickUs,value.hostUs,value.sequence,value.status|pendingStatus_);
     increment_(enqueued_);pendingStatus_=0;
     if(depth>highWater_.load()) highWater_=static_cast<uint32_t>(depth);
     return true;
@@ -57,8 +60,8 @@ public:
     BdqV2StreamSource value;value.streamId=id;value.recordSizeBytes=32;
     value.snapshotPendingSafe=true;value.nativeTickModulus=uint64_t{1}<<32;value.context=this;
     value.pendingRecords=[](const void* p){return static_cast<const RotaryCountStream*>(p)->pendingRecords();};
-    value.pendingObservations=[](const void*)->size_t{return 0;};
-    value.popObservation=[](void*,BdqV2Format::TimeObservation&){return false;};
+    value.pendingObservations=[](const void* p)->size_t{return static_cast<const RotaryCountStream*>(p)->timing_.pending();};
+    value.popObservation=[](void* p,BdqV2Format::TimeObservation& out){return static_cast<RotaryCountStream*>(p)->timing_.pop(out);};
     value.popRecord=[](void* p,uint8_t* out,size_t capacity) {
       if(!out || capacity<32) return false;
       auto* self=static_cast<RotaryCountStream*>(p);Record record;
@@ -73,6 +76,7 @@ private:
   }
   struct Record {uint8_t bytes[32];};
   DynamicSpscQueue<Record> queue_;
+  LoggerStreamTiming timing_;
   std::atomic<uint32_t> enqueued_{0},dequeued_{0},dropped_{0},highWater_{0},capacity_{0};
   uint32_t previousSequence_=0;
   uint16_t pendingStatus_=0;

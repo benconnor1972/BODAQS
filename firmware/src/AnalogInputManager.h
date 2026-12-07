@@ -46,8 +46,9 @@ struct LoggerConfig;
 #endif
 namespace AnalogInputManager {
 #if BODAQS_PRODUCTION_RECORDING
-  using CountPublisher = void (*)(uint8_t sensorIndex, int32_t counts, uint32_t tickUs, uint16_t status, uint32_t sequence);
+  using CountPublisher = void (*)(uint8_t sensorIndex, int32_t counts, uint64_t tickUs, uint16_t status, uint32_t sequence, uint64_t startedUs);
   bool setRecordingPlan(const LocalAnalogRecordingPlan& plan, CountPublisher publisher=nullptr);
+  uint32_t failedRecordingSources(); // Atomic publication by the ADC owner.
   // Publish/unpark only after the lifecycle owner has entered Recording.
   bool activateRecordingPlan();
   unsigned rawRecordingColumns();
@@ -99,6 +100,7 @@ namespace AnalogInputManager {
   void begin(const board::BoardProfile& board);
 
   bool available(uint8_t ain);
+  bool gpioAvailable(int16_t pin); // Board/SDK capability query only; no conversion.
   bool inputIsExternal(uint8_t ain);
   int8_t pinForAin(uint8_t ain);
 

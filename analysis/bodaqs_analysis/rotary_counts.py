@@ -35,7 +35,7 @@ def reconstruct_rotary_counts(catalog, frames):
         if output_key in frames:
             warnings.append(f'rotary_raw_only:{key}:stream_key_collision')
             continue
-        result = frame[[c for c in ('sequence', 'native_tick', 'time_s', 'status_flags') if c in frame]].copy()
+        result = frame[[c for c in ('sequence', 'native_tick', 'time_s', 'clock_epoch', 'continuity_segment', 'status_flags') if c in frame]].copy()
         validity = frame.auxiliary_validity.astype('uint64')
         invalid = ((validity & 1) == 0) | ((validity & 8) != 0) | (validity > 15)
         invalid |= (frame.status_flags.astype('uint64') & 32) != 0

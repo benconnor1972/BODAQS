@@ -52,7 +52,12 @@ public:
         }
         return n;
     }
+    bool seek(uint32_t position) {
+        if (!valid_ || position > data_.length()) return false;
+        pos_ = position; return true;
+    }
     void close() { valid_ = false; }
+    void flush() {}
 
     // Directory iteration (simplified — returns empty in mock)
     File openNextFile() { return File(); }

@@ -20,6 +20,8 @@ def main():
 #include <cmath>
 enum class OutputMode {RAW,LINEAR,POLY,LUT};
 struct LocalAdcSnapshot {};
+struct ConfigManager {static int findSensorByName(const char*) {return -1;}};
+namespace CalibrationActivity {inline bool owns(int) {return false;}}
 static unsigned reads=0, now=100;
 static int hardware=42; static bool hardwareValid=true;
 uint32_t millis() {return now;}
@@ -32,6 +34,7 @@ public:
   bool m_recordRaw=false,m_muted=false,m_invert=false;
   double counts_per_mm_=2; int installed_zero_count_=10;
   char m_outputUnitsLabel[8]="mm";
+  const char* name() const {return "pot";}
   void loop(); void publishAcquiredCounts(int32_t,uint32_t,uint16_t);
   bool hasRawCounts() const; int32_t currentRawCounts() const;
   bool readPreviewValue(OutputMode,float&,char*,size_t);

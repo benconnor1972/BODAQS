@@ -24,11 +24,17 @@ export function field(parent,label,value,{name=label,type='text',choices,help,mi
       const [key,title]=Array.isArray(item)?item:[item,item];
       control.append(element('option',String(title),{value:key}));
     }
-    control.value=String(value??'');
+    const saved=String(value??'');
+    if(saved!=='' && ![...control.options].some(option=>option.value===saved))control.append(element('option',`${saved} (saved value)`,{value:saved}));
+    control.value=saved;
   } else {
-    control=element('input',null,{type});
-    if(type==='checkbox')control.checked=value===true||value==='true';
-    else control.value=type==='number' && value!=='' && value!==undefined && Number.isFinite(Number(value))?Number(value):(value??'');
+    const token=String(value??'').toLowerCase();
+    const booleanKnown=['true','false','1','0','yes','no','on','off',''].includes(token);
+    const numericKnown=value==='' || value===undefined || (Number.isFinite(Number(value)) && (min===undefined || Number(value)>=Number(min)) && (max===undefined || Number(value)<=Number(max)));
+    const effectiveType=(type==='checkbox' && !booleanKnown) || (type==='number' && !numericKnown)?'text':type;
+    control=element('input',null,{type:effectiveType});
+    if(effectiveType==='checkbox')control.checked=['true','1','yes','on'].includes(token);
+    else control.value=effectiveType==='number' && value!=='' && value!==undefined && Number.isFinite(Number(value))?Number(value):(value??'');
   }
   control.name=name;
   for(const [key,item] of Object.entries({min,max,step}))if(item!==undefined)control.setAttribute(key,item);

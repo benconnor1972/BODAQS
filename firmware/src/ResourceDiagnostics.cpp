@@ -41,11 +41,12 @@ void memory(const char* stage,bool checkInternalHeap) {
     stage,(unsigned long)millis(),(unsigned)heap_caps_get_free_size(caps),
     (unsigned)heap_caps_get_largest_free_block(caps),(unsigned)heap_caps_get_minimum_free_size(caps),
     unsigned(checkInternalHeap),intact);
-  LOGI_TAG("RESOURCE","stage=%s dma_free=%u dma_largest=%u psram_free=%u psram_largest=%u stack_unused=%u\n",
+  LOGI_TAG("RESOURCE","stage=%s dma_free=%u dma_largest=%u psram_free=%u psram_largest=%u psram_minimum=%u stack_unused=%u\n",
     stage,(unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
     (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT),
     (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT),
+    (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT),
     (unsigned)uxTaskGetStackHighWaterMark(nullptr));
 }
 void service(bool apActive) {

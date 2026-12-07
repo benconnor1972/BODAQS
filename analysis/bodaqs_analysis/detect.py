@@ -331,6 +331,10 @@ def _resolve_inputs_from_event_inputs(
                 f"Event {event_id!r}: input role {role_name!r} selector did not match any signal: "
                 f"selector={selector!r}"
             )
+        if len(matches) > 1 and meta.get("data_layout") == "native_multistream_v1":
+            primary = [key for key in matches if signals[key].get("processing_role") == "primary_analysis"]
+            if len(primary) == 1:
+                matches = primary
         if len(matches) > 1:
             raise ValueError(
                 f"Event {event_id!r}: input role {role_name!r} selector matched multiple signals: "
@@ -1525,6 +1529,17 @@ def _pick_secondary_candidate(st_cands, base_t0_sec, search_cfg):
     # Mixed window: spans both sides of base_t0 → pick closest in time
     return _closest(filtered)
         
+def event_instances(schema: Mapping[str, Any]) -> list[dict]:
+    """Expand schema contexts for dispatch on independently sampled sources."""
+    return [instance for event in schema.get("events", [])
+            for instance in _expand_event_instances(event, schema)]
+
+
+def resolve_event_inputs(event: Mapping[str, Any], schema: dict, meta: dict) -> dict[str, str]:
+    """Resolve semantic inputs before choosing a consumer's trigger timeline."""
+    return _resolve_inputs_for_event(event, schema, meta=meta)
+
+
 def detect_events_from_schema(
     df: Optional[pd.DataFrame] = None,
     schema: Optional[Dict[str, Any]] = None,

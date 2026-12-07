@@ -1,4 +1,5 @@
 #include "StoragePathProbe.h"
+#include "StoragePersistence.h"
 #if BODAQS_STORAGE_PATH_PROBE
 #include "StoragePathCounters.h"
 #include "SdWriteBatch.h"
@@ -227,6 +228,7 @@ extern "C" esp_err_t __wrap_sdmmc_write_sectors(sdmmc_card_t* card, const void* 
   const bool owner = state && state->owner.load(std::memory_order_acquire) == xTaskGetCurrentTaskHandle() && state->active;
   const auto driver = [card, owner](const void* source, size_t start, size_t sectors) {
     const esp_err_t result = __real_sdmmc_write_sectors(card, source, start, sectors);
+    if (result != ESP_OK) StoragePersistence::noteDriverFailure();
     if (owner) record(state->driverCounts, reinterpret_cast<uintptr_t>(source), esp_ptr_dma_capable(source),
         sectors, card ? card->csd.sector_size : 0, result);
     return result;

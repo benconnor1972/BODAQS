@@ -59,6 +59,7 @@ namespace LoggingManager {
   LifecycleState lifecycleState();
   const char* lifecycleStateName();
   bool configurationLocked();
+  bool recordingOrHandoffBusy();
   void refreshConfigurationStatus();
   LoggingConfigIssue configurationIssue();
   const char* configurationDetail();

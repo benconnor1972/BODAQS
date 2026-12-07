@@ -7,7 +7,8 @@
 // it closes; draining rejects new work but lets existing transfers finish.
 class StorageOwnership {
 public:
-  enum class State : uint8_t { Local, Draining, Unmounting, External, Reclaiming, Error };
+  enum class State : uint8_t { Local, Draining, Unmounting, External, Reclaiming, Error,
+      LocalDraining, LocalUnmounting, Unmounted };
 
   class Lease {
   public:
@@ -37,6 +38,19 @@ public:
     return localUsers_ == 0 && transition(State::Draining, State::Unmounting);
   }
   void externalReady() { transition(State::Unmounting, State::External); }
+  void externalFailed() { transition(State::Unmounting, State::Error); }
+  bool requestLocalUnmount() {
+    return state() == State::LocalDraining || transition(State::Local, State::LocalDraining);
+  }
+  bool beginLocalUnmount() {
+    return localUsers_ == 0 && transition(State::LocalDraining, State::LocalUnmounting);
+  }
+  void localUnmountComplete(bool succeeded) {
+    transition(State::LocalUnmounting, succeeded ? State::Unmounted : State::Error);
+  }
+  bool beginLocalMount() {
+    return transition(State::Unmounted, State::Reclaiming) || transition(State::Error, State::Reclaiming);
+  }
   bool beginReclaim() {
     return transition(State::External, State::Reclaiming) || transition(State::Error, State::Reclaiming);
   }

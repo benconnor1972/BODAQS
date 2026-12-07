@@ -39,7 +39,7 @@ public:
   bool describeBdqV2Stream(uint16_t,BdqV2StreamDescriptor&) override;
   size_t pendingLoggingRows() const override;
   bool describeRuntimeDiagnostics(SensorRuntimeDiagnostics&) const override;
-  void publishAcquisitionCounts(int32_t,uint32_t,uint16_t,uint32_t) override;
+  void publishAcquisitionCounts(int32_t,uint64_t,uint16_t,uint32_t,uint64_t = 0) override;
 
   bool muted() const override { return m_muted; }
   void setMuted(bool m) override { m_muted = m; }
@@ -87,7 +87,7 @@ protected:
   void appendCountRecordingDiagnostics(SensorRuntimeDiagnostics&) const;
   void markCountObservationGap();
 #if BODAQS_PRODUCTION_RECORDING
-  void publishI2CCountObservation(int32_t,uint32_t,uint16_t,uint32_t,const StringPotCountStream::Auxiliary&) const;
+  void publishI2CCountObservation(int32_t,uint64_t,uint16_t,uint32_t,const StringPotCountStream::Auxiliary&) const;
 #endif
 
   void applyBaseParams(const BaseParams& p);

@@ -12,7 +12,7 @@ def main():
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
     fixture = (root / 'test/sensor_config_runtime_fixture.cpp').read_text(encoding='utf-8')
-    fixture = fixture[:fixture.index('int main()')]
+    fixture = '#include "CalibrationActivity.h"\n#include "RecordingProfileLegacyRead.h"\n' + fixture[:fixture.index('int main()')]
     # Only ConfigManager is under test; route/edit methods are separate suites.
     fixture = fixture[:fixture.index('// PRODUCTION_EDIT')]
     fixture = fixture.replace('String disk;', '''#include <map>
@@ -87,7 +87,7 @@ int main() {
   starting=false;
   s_migrationReview=ConfigManager::migrationChanges();s_migrationRevision=ConfigManager::migrationRevision();
   applyLogFormat_();
-  assert(UI::toast=="Review all changes" && files.size()==1);
+  assert(UI::toast=="Review migration in web UI" && files.size()==1);
   assert(!ConfigManager::save(cfg));
   char error[128]{};
   const String revision=ConfigManager::migrationRevision();
@@ -137,7 +137,8 @@ int main() {
   s_migrationReview=ConfigManager::migrationChanges();s_migrationRevision=ConfigManager::migrationRevision();
   s_migrationPage=uint16_t((s_migrationReview.length()-1)/63);
   applyLogFormat_();
-  assert(!ConfigManager::migrationPending() && UI::toast=="Migration accepted");
+  assert(ConfigManager::migrationPending() && UI::toast=="Review migration in web UI");
+  assert(files["loggercfg"]==old);
   files["loggercfg"]="log_format=bdq_v2\\nrecording_best_effort=false\\nsensor_count=2\\nsensor0.type=analog_pot\\nsensor0.name=first\\nsensor1.type=future_other_sensor\\nsensor1.name=second\\n";
   assert(ConfigManager::reload());
   assert(ConfigManager::acceptMigration(ConfigManager::migrationRevision().c_str(),error,sizeof(error)));
@@ -175,7 +176,7 @@ int main() {
   s_migrationReview=ConfigManager::migrationChanges();s_migrationRevision=ConfigManager::migrationRevision();
   s_migrationPage=uint16_t((s_migrationReview.length()-1)/63);
   applyLogFormat_();
-  assert(UI::toast=="Saved; restart to apply" && !ConfigManager::migrationPending());
+  assert(UI::toast=="Review migration in web UI" && ConfigManager::migrationPending());
   SensorManager::rebuildOk=true;
   // A completed replacement followed by a failed reload remains saved=true in JSON.
   files["loggercfg"]=old;ConfigManager::begin("loggercfg");assert(ConfigManager::load(cfg));

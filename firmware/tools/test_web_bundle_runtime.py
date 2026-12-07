@@ -72,6 +72,7 @@ inline bool sendSdFile(WebServer& server,const String& path,const String& type,c
         (work/'production.cpp').write_text((root/'src/WebBundle.cpp').read_text(encoding='utf-8'),encoding='utf-8')
         fixture=r'''
 #include "WebBundle.h"
+#include <ArduinoJson.h>
 #include "StorageFilesystem.h"
 #include <cassert>
 #include <fstream>
@@ -113,6 +114,16 @@ int main(int,char** argv) {
  server.request("/recovery/action",HTTP_POST,{{"bundle",alias},{"category","bundles"},{"action","remove"}});
  assert(std::filesystem::exists(WebTest::root/"www/bundles"/argv[4]));
 
+ // A transfer API v1 bundle with the obsolete configuration contract is not
+ // compatible, even when all of its assets and activation records are intact.
+ const auto manifestPath=WebTest::root/"www/bundles"/argv[4]/"manifest.json";
+ std::ifstream originalManifest(manifestPath);std::string originalBytes((std::istreambuf_iterator<char>(originalManifest)),{});originalManifest.close();
+ JsonDocument oldContract;assert(!deserializeJson(oldContract,originalBytes));
+ oldContract.remove("config_api_min");oldContract.remove("config_api_max");
+ {std::ofstream output(manifestPath,std::ios::trunc);serializeJson(oldContract,output);}
+ WebBundle::serveShell(server);assert(server.code==200 && server.body.indexOf("No complete compatible")>=0);
+ {std::ofstream output(manifestPath,std::ios::trunc);output<<originalBytes;}
+ WebBundle::serveShell(server);assert(server.code==303);
  std::ofstream(WebTest::root/"www/bundles"/argv[4]/"index.html",std::ios::trunc)<<"<h1>Other</h1>";
  WebBundle::serveShell(server);assert(server.code==200 && server.body.indexOf("No complete compatible")>=0);
  server.request((String("/web/")+argv[4]+"/index.html").c_str());assert(server.code==404);

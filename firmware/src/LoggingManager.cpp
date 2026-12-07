@@ -3,6 +3,7 @@
 #include "CpuOccupancy.h"
 #include <Arduino.h>
 #include "LoggingManager.h"
+#include "CalibrationActivity.h"
 #include "RecordingReadiness.h"
 #include "SensorAssignment.h"
 #include "BoardSelect.h"
@@ -744,7 +745,8 @@ void LoggingManager::cancelStart() {
 }
 LoggingManager::LifecycleState LoggingManager::lifecycleState() { return s_lifecycle.state(); }
 const char* LoggingManager::lifecycleStateName() { return RecordingLifecycle::name(lifecycleState()); }
-bool LoggingManager::configurationLocked() {
+bool LoggingManager::configurationLocked() {return CalibrationActivity::busy() || recordingOrHandoffBusy();}
+bool LoggingManager::recordingOrHandoffBusy() {
   return ImuInstallation::captureBusy.load() || SensorConfigEdit::applicationPending() || s_lifecycle.busy() || CanMasterManager::recordingHandoffActive()
 #if defined(ESP32)
       || StorageManager_recordingIoPending()
@@ -772,6 +774,21 @@ LoggingManager::StartResult LoggingManager::requestStart() {
   return phaseIs_(LifecycleState::Preparing) ? StartResult::Pending : StartResult::Failed;
 }
 
+#if BODAQS_PRODUCTION_RECORDING
+static uint32_t profileRuntimeFailureMask_() {
+  if(!s_cfg || !s_cfg->recordingProfileId[0])return 0;
+  uint32_t failures=SensorManager::sessionSourceFailureMask();
+  const auto selected=RecordingReadiness::session().decision.selected;
+  const auto healthyNodes=RemoteImuRecording::healthyNodeMask();
+  for(uint8_t index=0;index<s_cfg->sensorCount() && index<32;++index) {
+    if(!(selected&(uint32_t{1}<<index)))continue;
+    const auto& spec=s_cfg->sensors[index];if(spec.type!=SensorType::LSM6DSO32XImu)continue;
+    const auto assignment=sensorAssignment(spec,board::gBoard);
+    if(assignment.provider.index>3 || !(healthyNodes&(1u<<assignment.provider.index)))failures|=uint32_t{1}<<index;
+  }
+  return failures;
+}
+#endif
 void LoggingManager::loop() {
   if (!isLifecycleOwner_()) return;
   // Consume a bounded set, including simultaneous faults. Storage faults win
@@ -818,6 +835,14 @@ void LoggingManager::loop() {
     UI::status(phaseIs_(LifecycleState::Failed) ? "Recording failed; cleanup complete" : "Recording finalized");
     return;
   }
+#if BODAQS_PRODUCTION_RECORDING
+  if(phaseIs_(LifecycleState::Recording) && s_cfg && s_cfg->recordingProfileId[0]) {
+    const uint32_t failures=profileRuntimeFailureMask_();
+    if(RecordingReadiness::noteRuntimeFailure(*s_cfg,failures,false)) {
+      stop(StopReason::Unspecified,"strict_participant_source_failure");return;
+    }
+  }
+#endif
   if(phaseIs_(LifecycleState::Recording) && RemoteImuRecording::failed() && !s_remoteFaultShown) {
     s_remoteFaultShown=true;UI::toast(RemoteImuRecording::failureReason(),1800,1);
   }
@@ -865,7 +890,14 @@ void LoggingManager::loop() {
     if(!RemoteImuRecording::readyForFileFinalization()) return;
     if (!StorageManager_recordingIoPending()) { finishStorageStop(); return; }
     if (s_storageStopRequested) return;
+#if BODAQS_PRODUCTION_RECORDING
+    if(s_cfg && s_cfg->recordingProfileId[0] && RecordingReadiness::noteRuntimeFailure(*s_cfg,profileRuntimeFailureMask_(),false) &&
+        stopPriority_(s_stopContext.reason)<stopPriority_(StopReason::Unspecified))
+      captureStopContext_(StopReason::Unspecified,"strict_participant_source_failure");
+#endif
     s_lifecycle.publish(LifecycleState::Finalizing);
+    if (!StorageManager_recordAcquisitionStop(static_cast<uint64_t>(esp_timer_get_time()), static_cast<uint32_t>(s_stopContext.reason)))
+      LOGGING_LOGE("Could not retain acquisition STOP boundary\n");
     if (!StorageManager_storageFault() && !StorageManager_usesIndependentStreams()) {
       for (unsigned i = 0; i < 8 && SensorManager::pendingLoggingRows(); ++i) {
         if (!StorageManager_canAcceptSample()) return;
@@ -885,6 +917,9 @@ void LoggingManager::loop() {
   }
   if (phaseIs_(LifecycleState::Preparing) && s_storageStartPending) {
     if (StorageManager_recordingReady()) {
+      if (!StorageManager_recordAcquisitionStart(static_cast<uint64_t>(esp_timer_get_time()))) {
+        stop(StopReason::StartFailure, "acquisition_boundary_unavailable"); return;
+      }
       RemoteImuRecording::start();
       if(!RemoteImuRecording::recording()) return;
       s_storageStartPending = false;
@@ -1021,7 +1056,7 @@ bool LoggingManager::start() {
   // sampling cadence
   uint16_t requestedHz = s_cfg->sampleRateHz;
   const uint16_t syncCapHz = SensorManager::synchronousMaxSampleRateHz();
-  if (syncCapHz != 0 && requestedHz > syncCapHz) {
+  if (!s_cfg->recordingProfileId[0] && syncCapHz != 0 && requestedHz > syncCapHz) {
 #if BODAQS_PRODUCTION_RECORDING
     UI::status("Requested local rate unsupported");
     LOGGING_LOGW("start refused: requested local rate %u exceeds source limit %u\n",requestedHz,syncCapHz);
@@ -1035,7 +1070,7 @@ bool LoggingManager::start() {
   }
   const uint16_t effectiveRateHz = AnalogInputManager::configureFromConfig(*s_cfg, requestedHz);
 #if BODAQS_PRODUCTION_RECORDING
-  if(effectiveRateHz!=s_cfg->sampleRateHz) {
+  if(!s_cfg->recordingProfileId[0] && effectiveRateHz!=s_cfg->sampleRateHz) {
     UI::status("Requested local rate unavailable");
     LOGGING_LOGW("start refused: requested rate %u would become %u\n",s_cfg->sampleRateHz,effectiveRateHz);
     return false;
@@ -1163,7 +1198,7 @@ bool LoggingManager::start() {
 #if BODAQS_ADC_COMBINED_CAPTURE
   if(!AnalogInputManager::scanRowCaptureEligible()) {
 #endif
-  if(!s_sampleTask && xTaskCreatePinnedToCore(sampleTaskFn_,"SampleTask",4096,
+  if(!s_cfg->recordingProfileId[0] && !s_sampleTask && xTaskCreatePinnedToCore(sampleTaskFn_,"SampleTask",4096,
       nullptr,3,&s_sampleTask,0)!=pdPASS) {
     LOGGING_LOGW("sample task reservation failed stack=4096\n");
     SensorManager::onLoggingStop();SensorManager::onLoggingFinalized();
@@ -1267,6 +1302,9 @@ void LoggingManager::completeStorageStart() {
     stop(StopReason::StartFailure,"combined_capture_registration");return;
   }
 #endif
+  if (!StorageManager_recordAcquisitionStart(static_cast<uint64_t>(esp_timer_get_time()))) {
+    stop(StopReason::StartFailure, "acquisition_boundary_unavailable"); return;
+  }
   AnalogInputManager::onLoggingStart();
   if (!SensorManager::startLoggingAcquisition()) {
     stop(StopReason::StartFailure,"i2c_acquisition_start"); return;
@@ -1284,7 +1322,7 @@ void LoggingManager::completeStorageStart() {
 
 #if defined(ESP32)
   // Start sampler task once (it loops forever; it will idle when not running)
-  if (!s_sampleTask
+  if (!s_cfg->recordingProfileId[0] && !s_sampleTask
 #if BODAQS_ADC_COMBINED_CAPTURE
       && !AnalogInputManager::rowHandoffActive()
 #endif
@@ -1307,7 +1345,9 @@ void LoggingManager::completeStorageStart() {
 
   //UI::toast("Logging started");
   const unsigned hz = StorageManager_getSampleRateHz();
-  char st[24]; snprintf(st, sizeof(st), "Recording %uHz", hz);
+  char st[48];
+  if (s_cfg->recordingProfileId[0]) snprintf(st,sizeof(st),"Recording %s",s_cfg->recordingProfileName);
+  else snprintf(st, sizeof(st), "Recording %uHz", hz);
   UI::status(String(st));
   TRACE("exit start()");
 }
@@ -1418,6 +1458,10 @@ bool retireLocalAcquisition_() {
 #endif
   AnalogInputManager::onLoggingStop();
   SensorManager::onLoggingStop();
+#if BODAQS_PRODUCTION_RECORDING
+  if(s_cfg && s_cfg->recordingProfileId[0])
+    (void)RecordingReadiness::noteRuntimeFailure(*s_cfg,profileRuntimeFailureMask_(),false);
+#endif
 
   return true;
 }

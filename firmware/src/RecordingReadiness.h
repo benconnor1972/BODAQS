@@ -25,6 +25,7 @@ constexpr const char* kAcquisitionContract="a8-count-first-bulk512-v1";
 struct Observation {
   RecordingAdmission::Decision decision;
   uint32_t invalid=0,unavailable=0;
+  uint32_t runtimeFailedMask=0;
   RecordingAdmission::Reservation reservation=RecordingAdmission::Reservation::NotAttempted;
   char profileId[40]{};
   uint32_t profileRevision=0;
@@ -37,6 +38,9 @@ Observation observe(const LoggerConfig&);
 // frozen session while writing its header/footer; updates happen outside I/O.
 bool beginPreparation(const LoggerConfig&);
 bool freezeMembership(const LoggerConfig&,uint32_t availableMask);
+// Main-loop policy on recognized source failures, not queue/drop thresholds.
+// Membership stays frozen; excluded arrivals are considered next recording.
+bool noteRuntimeFailure(const LoggerConfig&,uint32_t failedMask,bool sharedFault);
 void setReservation(RecordingAdmission::Reservation);
 const Observation& session();
 bool selected(uint8_t configuredIndex);

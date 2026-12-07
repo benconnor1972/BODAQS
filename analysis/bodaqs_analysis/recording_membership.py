@@ -32,6 +32,10 @@ def recording_membership(metadata, summary):
             final = None
             warnings.append('recording_membership_invalid:finalization_masks')
     sources = header.get('sources')
+    failures = footer.get('runtime_failed_mask') if final is not None else None
+    if failures is not None and (type(failures) is not int or not 0 <= failures <= 0xffffffff or failures & ~final[1]):
+        warnings.append('recording_membership_invalid:runtime_failures')
+        failures = None
     if not isinstance(sources, list):
         return result, warnings + ['recording_membership_invalid:source_inventory']
     seen_indices, seen_ids = set(), set()
@@ -52,6 +56,9 @@ def recording_membership(metadata, summary):
                  'requested': bool(initial[0] & bit), 'selected_at_preparation': bool(initial[1] & bit),
                  'selected_at_finalization': bool(final[1] & bit) if final else None,
                  'exclusion_declared': excluded, 'sample_count_inferred': False}
+        entry['runtime_failure_observed'] = bool(failures & bit) if failures is not None else None
+        if entry['runtime_failure_observed']:
+            warnings.append(f'recording_source_runtime_failure:{identity}')
         if excluded:
             entry['exclusion_reason'] = (source.get('exclusion_reason')
                                          if initial[2] & bit else 'not_admitted_at_finalization')

@@ -23,4 +23,20 @@ inline bool protectedPath(const char* path) {
   for (size_t i = 1; i <= 3; ++i) if (path[i] != 'w' && path[i] != 'W') return false;
   return path[4] == 0 || path[4] == '/';
 }
+inline bool configurationPath(const char* path) {
+  if (!path || path[0] != '/') return false;
+  const auto prefix = [](const char* text, const char* expected) {
+    while (*expected) {
+      char value = *text++;
+      if (value >= 'A' && value <= 'Z') value += 'a' - 'A';
+      if (!value || value != *expected++) return false;
+    }
+    return true;
+  };
+  // /config belongs to the configuration controller, including staging and
+  // recovery evidence. Root-level legacy sources/backups remain protected too.
+  if (std::strlen(path) >= 7 && prefix(path, "/config")) return !path[7] || path[7] == '/';
+  if (std::strlen(path) >= 10 && prefix(path, "/loggercfg")) return !path[10] || path[10] == '.' || path[10] == '-';
+  return false;
+}
 }

@@ -50,7 +50,7 @@ public:
   void asyncSchedulerStopped() override;
 
   static const ParamDef* paramDefs(size_t& count);
-  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault);
+  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure = nullptr);
 
 protected:
   int readWrappedCountsOnce() const override;

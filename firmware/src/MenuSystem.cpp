@@ -10,7 +10,8 @@
 #include "DisplayManager.h"
 #include "PowerManager.h"
 #include "LoggingManager.h"
-#include "Rates.h"
+#include "RecordingProfileStorage.h"
+#include "RecordingProfileService.h"
 #include "AnalogPotSensor.h"
 #include "Sensor.h"
 #include "Calibration.h"
@@ -44,8 +45,8 @@ static const char* stateName(MenuSystem::State s) {
     case MenuSystem::State::Inactive:    return "Inactive";
     case MenuSystem::State::Main:        return "Main";
     case MenuSystem::State::Settings:    return "Settings";
-    case MenuSystem::State::SensorsList: return "SensorsList";
-    case MenuSystem::State::RatePicker:  return "RatePicker";
+    case MenuSystem::State::ProfilePicker:  return "ProfilePicker";
+    case MenuSystem::State::ProfileActivate: return "ProfileActivate";
     case MenuSystem::State::LogFormatPicker: return "LogFormatPicker";
     case MenuSystem::State::WiFiModePicker: return "WiFiModePicker";
     case MenuSystem::State::UploadStatus: return "UploadStatus";
@@ -83,8 +84,7 @@ namespace {
   enum class MainItem : uint8_t {
     WebServerToggle = 0,
     UploadMode,
-    SensorsToggle,
-    SampleRate,
+    Profiles,
     Calibration,
     SagHelper,
     Sleep,
@@ -94,7 +94,7 @@ namespace {
   static bool showSleep_() {
     return board::gBoard && board::gBoard->supports_user_sleep;
   }
-  static inline uint8_t mainItemCount_() { return showSleep_() ? 9 : 8; }
+  static inline uint8_t mainItemCount_() { return showSleep_() ? 8 : 7; }
   static MainItem mainItemAt_(uint8_t index) {
     if (!showSleep_() && index >= static_cast<uint8_t>(MainItem::Sleep)) ++index;
     return static_cast<MainItem>(index);
@@ -126,7 +126,6 @@ namespace {
   enum class SettingsItem : uint8_t {
     WiFiMode = 0,
     LogFormat,
-    RecordingMembership,
     ResetTime,
     Health,
     About
@@ -145,8 +144,6 @@ namespace {
   static State   s_state       = State::Inactive;
   static uint8_t s_mainSel     = 0;
   static uint8_t s_settingsSel = 0;
-  static uint8_t s_sensorSel   = 0;
-  static uint8_t s_sensorTop   = 0;
   static constexpr uint8_t SENSOR_VISIBLE_ROWS = 5;
 
   // ---- Calibration UI state (per detail screen) ----
@@ -211,10 +208,11 @@ namespace {
 
   static void drawMain_();
   static void drawSettings_();
-  static void drawSensors_();
-  static void drawRatePicker_();
-  static void enterRatePicker_();
-  static void applyRate_();
+  static void drawProfilePicker_();
+  static void drawProfileActivation_();
+  static void activateProfile_();
+  static void enterProfilePicker_();
+  static void applyProfile_();
   static void drawLogFormatPicker_();
   static void enterLogFormatPicker_();
   static void applyLogFormat_();
@@ -231,7 +229,6 @@ namespace {
   static void toggleSagFreeze_();
   static void drawHealth_();
   static void drawAbout_();
-  static void toggleSelectedSensor_();
   static void showCalibrationCaptureToast_(const char* label, int32_t counts);
   static RangeCapture s_rangeCap;   // <--- ADD THIS LINE
   static void tickActiveRangeCalibration_();
@@ -264,12 +261,8 @@ namespace {
       }
       case MainItem::UploadMode:
         return String("Upload: ") + (UploadModeManager::isActive() ? "ON" : "OFF");
-      case MainItem::SensorsToggle:
-        return "Mute sensors";
-      case MainItem::SampleRate: {
-        uint16_t hz = ConfigManager::get().sampleRateHz;
-        return String("Sample rate: ") + hz + " Hz";
-      }
+      case MainItem::Profiles:
+        return String("Profile: ")+ConfigManager::get().recordingProfileName;
       case MainItem::Calibration:
         return "Calibration";
       case MainItem::SagHelper:
@@ -290,8 +283,6 @@ namespace {
       case SettingsItem::WiFiMode:
         return String("WiFi mode: ") +
                (ConfigManager::get().wifiMode == WiFiMode::AccessPoint ? "AP" : "STA");
-      case SettingsItem::RecordingMembership:
-        return ConfigManager::get().recordingBestEffort?"Membership: best effort":"Membership: strict";
       case SettingsItem::LogFormat:
         return "Log format";
       case SettingsItem::ResetTime:
@@ -368,11 +359,6 @@ namespace {
         break;
       }
 
-      case SettingsItem::RecordingMembership: {
-        LoggerConfig updated=ConfigManager::get(); updated.recordingBestEffort=!updated.recordingBestEffort;
-        if(!ConfigManager::save(updated)) UI::toastModal("Not saved; locked or SD failure",2000,1);
-        drawSettings_(); break;
-      }
       case SettingsItem::LogFormat: {
         s_swallowEnterRelease = true;
         guardEnterRight();
@@ -465,26 +451,10 @@ namespace {
         break;
       }
 
-      case MainItem::SensorsToggle:
-        s_swallowEnterRelease = true;   // <--- ADD
-        guardEnterRight();              // <--- add
-        s_state = State::SensorsList;
-        s_sensorSel = 0;
-        s_sensorTop = 0;
-        redraw_();
-        break;
-
+      case MainItem::Profiles:
+        s_swallowEnterRelease=true;guardEnterRight();enterProfilePicker_();break;
       case MainItem::Sleep:
-        requestSleepImpl_();
-        break;
-
-      case MainItem::SampleRate: {
-        s_swallowEnterRelease = true;   // <--- ADD
-        guardEnterRight();              // <--- add
-        enterRatePicker_();
-        break;
-      }
-
+        requestSleepImpl_();break;
 
       case MainItem::Calibration: {
         s_swallowEnterRelease = true;   // <--- ADD
@@ -545,45 +515,11 @@ namespace {
     UI::toastModal(String(label) + "\n" + String(countLine), 2000, 1);
   }
 
-  static void drawSensors_() {
-    if ((long)(s_deferUiUntilMs - millis()) > 0) return;  // toast visible, skip repaint
-    UI::clear(UI::TARGET_OLED);
-    UI::oledText(0, 0, "Sensors on/off");
 
-    const uint8_t n = ConfigManager::sensorCount();
-    ensureSelectionVisible_(
-        s_sensorSel, s_sensorTop, n, SENSOR_VISIBLE_ROWS);
-
-    for (uint8_t row = 0; row < SENSOR_VISIBLE_ROWS; ++row) {
-      const uint8_t i = (uint8_t)(s_sensorTop + row);
-      if (i >= n) break;
-
-      SensorSpec sp; if (!ConfigManager::getSensorSpec(i, sp)) continue;
-      bool muted = false; SensorManager::getMuted(i, muted);
-
-      String line;
-      line.reserve(24);
-      line += (i == s_sensorSel) ? ">" : " ";
-      line += " ";
-      line += sp.name;
-      if (muted) line += " [M]";
-
-      const int y = 12 + row * 10;
-      UI::oledText(0, y, line);
-    }
-
-    if (s_sensorTop > 0) {
-      UI::oledText(118, 0, "^");
-    }
-    if ((uint8_t)(s_sensorTop + SENSOR_VISIBLE_ROWS) < n) {
-      UI::oledText(118, 54, "v");
-    }
-
-    DisplayManager::present();
-  }
 
   // --- Calibration: Sensors list ---
   static void drawCalibSensors_() {
+    if(!SensorManager::endTemporaryCalibration()) {UI::toastModal("Calibration cleanup pending",1500,1);return;}
     if ((long)(s_deferUiUntilMs - millis()) > 0) return;  // toast visible, skip repaint
     UI::clear(UI::TARGET_OLED);
     UI::oledText(0, 0, "Calibration");
@@ -597,7 +533,7 @@ namespace {
       if (i >= n) break;
 
       SensorSpec sp; if (!ConfigManager::getSensorSpec(i, sp)) continue;
-      Sensor* s = SensorManager::at(i);
+      Sensor* s = SensorManager::getConfiguredSensor(i);
       CalModeMask mask = s ? s->allowedCalMask() : 0;
       const bool orientation = isCanImu_(i) || (s && s->supportsImuOrientationCalibration());
 
@@ -672,7 +608,7 @@ namespace {
     if(s_calUiPhase==CalUiPhase::CanCapturing) {
       CanImuCapture::cancel(s_calSel,s_canCaptureOperation);return true;
     }
-    if(LoggingManager::configurationLocked()){UI::toastModal("Configuration locked",1500,1);return true;}
+    if(LoggingManager::recordingOrHandoffBusy()){UI::toastModal("Configuration locked",1500,1);return true;}
     switch(s_calUiPhase) {
       case CalUiPhase::Idle:
         if(s_calOptSel==0)s_calUiPhase=CalUiPhase::OrientationPlane;
@@ -688,12 +624,10 @@ namespace {
         if(s_calOptSel!=0){s_calUiPhase=CalUiPhase::Idle;break;}
         {
           // Declare through the ordinary shared editor before starting capture.
-          SensorConfigEdit edit;LoggerConfig config=ConfigManager::get();SensorSpec spec;
-          if(!edit.ready() || !config.getSensorSpec(s_calSel,spec) ||
-             !spec.params.set("orient_plane",ImuOrientation::planeKey(s_orientationPlane)) ||
-             !spec.params.setInt("orient_normal_sign",s_orientationNormalSign)) {UI::toastModal("Declaration unavailable",2000,1);return true;}
-          const auto saved=edit.commit(config,error,sizeof error);
-          if(saved!=SensorConfigEdit::Result::Applied && saved!=SensorConfigEdit::Result::SavedNotApplied){UI::toastModal(error,2000,1);return true;}
+          const char* keys[]={"orient_plane","orient_normal_sign"};
+          const String values[]={ImuOrientation::planeKey(s_orientationPlane),String(s_orientationNormalSign)};
+          if(!ConfigManager::saveSensorParamsByName(ConfigManager::get().sensors[s_calSel].name,keys,values,2)) {UI::toastModal("Declaration not saved",2000,1);return true;}
+          CanMasterManager::scheduleConfigurationReconciliation();
         }
         {
           SensorSpec saved;ConfigManager::getSensorSpec(s_calSel,saved);
@@ -717,7 +651,7 @@ namespace {
     if(isCanImu_(idx)) {
       UI::oledText(0,0,String("CAN: ")+sp.name);drawCanOrientation_();DisplayManager::present();return;
     }
-    Sensor* s = SensorManager::at(idx);
+    Sensor* s = SensorManager::getConfiguredSensor(idx);
     if (!s) { UI::oledText(0, 0, "No sensor"); DisplayManager::present(); return; }
 
     String title = String("Cal: ") + sp.name;
@@ -1160,8 +1094,8 @@ namespace {
     switch (s_state) {
       case State::Main:         drawMain_();         break;
       case State::Settings:     drawSettings_();     break;
-      case State::SensorsList:  drawSensors_();      break;
-      case State::RatePicker:   drawRatePicker_();   break;
+      case State::ProfilePicker:   drawProfilePicker_();   break;
+      case State::ProfileActivate: drawProfileActivation_();break;
       case State::LogFormatPicker: drawLogFormatPicker_(); break;
       case State::WiFiModePicker: drawWiFiModePicker_(); break;
       case State::UploadStatus: drawUploadStatus_(); break;
@@ -1177,7 +1111,7 @@ namespace {
   static void tickActiveRangeCalibration_() {
     if (s_state != State::CalibDetail || s_calUiPhase != CalUiPhase::RangeActive) return;
 
-    Sensor* s = SensorManager::at(s_calSel);
+    Sensor* s = SensorManager::getConfiguredSensor(s_calSel);
     if (!s || !s->hasRawCounts()) return;
 
     const unsigned long now = millis();
@@ -1199,12 +1133,8 @@ namespace {
         openSettingsSelection_();
         return true;
 
-      case State::SensorsList:
-        toggleSelectedSensor_();
-        return true;
-
-      case State::RatePicker:
-        applyRate_();
+      case State::ProfilePicker:
+        applyProfile_();
         return true;
 
       case State::LogFormatPicker:
@@ -1220,6 +1150,7 @@ namespace {
         return true;
 
       case State::CalibSensors:
+        {char error[128];if(!SensorManager::beginTemporaryCalibration(s_calSel,error,sizeof error)) {UI::toastModal(error,2000,1);return true;}}
         s_calOptSel  = 0;
         s_calUiPhase = CalUiPhase::Idle;
         s_state      = State::CalibDetail;
@@ -1230,10 +1161,10 @@ namespace {
 
       case State::CalibDetail: {
         if(isCanImu_(s_calSel)){activateCanOrientation_();drawCalibDetail_();return true;}
-        if(LoggingManager::configurationLocked() || ConfigManager::migrationPending()) {
+        if(LoggingManager::recordingOrHandoffBusy() || ConfigManager::migrationPending()) {
           UI::toastModal("Configuration locked",1500,1);return true;
         }
-        Sensor* s = SensorManager::at(s_calSel);
+        Sensor* s = SensorManager::getConfiguredSensor(s_calSel);
         if (!s) {
           s_state = State::CalibSensors;
           s_calUiPhase = CalUiPhase::Idle;
@@ -1255,6 +1186,7 @@ namespace {
               }
 
               const int32_t avg = sampleAverageCounts(s, 100);
+              if(avg==INT32_MIN) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
               s->updateCalibration(avg);
               showCalibrationCaptureToast_("Zero", avg);
               deferUiFor(2000);
@@ -1276,7 +1208,7 @@ namespace {
             if (startRangeSelected) {
               if (s->beginCalibration(CalMode::RANGE)) {
                 s_rangeCap.reset();
-                s_rangeCap.captureStart(s, 100);
+                if(!s_rangeCap.captureStart(s,100)) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
                 s->updateCalibration(s_rangeCap.start);
                 showCalibrationCaptureToast_("Range start", s_rangeCap.start);
                 deferUiFor(2000);
@@ -1306,7 +1238,7 @@ namespace {
 
           case CalUiPhase::RangeActive:
             if (s_calOptSel == 0) {
-              s_rangeCap.captureFinish(s, 100);
+              if(!s_rangeCap.captureFinish(s,100)) {UI::toastModal("No valid calibration counts",2000,1);return true;}
               s->updateCalibration(s_rangeCap.finish);
               showCalibrationCaptureToast_("Range finish", s_rangeCap.finish);
               deferUiFor(2000);
@@ -1326,6 +1258,7 @@ namespace {
           case CalUiPhase::ZeroDirectionActive:
             if (s_calOptSel == 0) {
               const int32_t avg = sampleAverageCounts(s, 100);
+              if(avg==INT32_MIN) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
               s->updateCalibration(avg);
               showCalibrationCaptureToast_("+move", avg);
               deferUiFor(2000);
@@ -1413,7 +1346,7 @@ namespace {
               drawCalibDetail_();
               return true;
             }
-            if (LoggingManager::configurationLocked() || ConfigManager::migrationPending()) {
+            if (LoggingManager::recordingOrHandoffBusy() || ConfigManager::migrationPending()) {
               UI::toastModal("Stop logging first", 2000, 1);
               deferUiFor(2000);
               return true;
@@ -1485,29 +1418,8 @@ namespace {
     }
   }
 
-  static void toggleSelectedSensor_() {
-    const uint8_t sel = s_sensorSel;
-    bool m = false;
-    if (!SensorManager::getMuted(sel, m)) return;
-    if (!SensorManager::setMuted(sel, !m)) {
-      if (ConfigManager::get().sensors[sel].mutedDefault == !m &&
-          SensorConfigEdit::applicationError()[0]) {
-        UI::toastModal("Saved; restart required", 2000, 1);
-        return;
-      }
-      UI::toastModal(LoggingManager::configurationLocked()
-          ? "Recording locked\nStop, then retry" : "Not saved; unavailable or SD failure", 2000, 1);
-      return;
-    }
 
-    MLOG("[MENU] toggle sensor %u -> %s\n", (unsigned)sel, (!m ? "Muted" : "Unmuted"));
 
-    UI::toastModal(!m ? "Muted" : "Unmuted", 2000, 1);
-    touch();
-    drawSensors_();
-  }
-
-  static uint8_t  s_rateIdx = 0;   // selection within Rates::kList
   static uint8_t  s_logFormatIdx = 0;
   static uint8_t  s_wifiModeIdx = 0;
   static String s_migrationReview,s_migrationRevision;
@@ -1530,66 +1442,51 @@ namespace {
     WiFiMode::AccessPoint
   };
 
-  static void drawRatePicker_() {
-    if ((long)(s_deferUiUntilMs - millis()) > 0) return;  // toast visible, skip repaint
-    UI::clear(UI::TARGET_OLED);
-    drawHeader_("Sample Rate");
-
-    const uint16_t activeHz = ConfigManager::get().sampleRateHz;
-
-    const int kLineH = 10;
-    const int kTopY  = 12;
-    const int maxLines = 5;
-
-    int total = (int)Rates::kCount;
-    int first = s_rateIdx - 2;
-    if (first < 0) first = 0;
-    if (first > total - maxLines) first = max(0, total - maxLines);
-
-    int y = kTopY;
-    for (int i = first; i < first + maxLines && i < total; ++i) {
-      const bool isSel    = (i == (int)s_rateIdx);
-      const bool isActive = (Rates::kList[i] == activeHz);
-
-      String line;
-      line.reserve(24);
-      line += isSel ? ">" : " ";
-      line += " ";
-      line += isActive ? "[*] " : "[ ] ";
-      line += String(Rates::kList[i]) + " Hz";
-
-      UI::oledText(0, y, line);
-      y += kLineH;
+  static uint8_t s_profileIndex=0;
+  static char s_profileTarget[37]={},s_profileRevision[17]={};
+  static void drawProfilePicker_() {
+    UI::clear(UI::TARGET_OLED);drawHeader_("Recording profile");
+    const auto* document=RecordingProfiles::currentDocument();
+    if(!document) {
+      UI::oledText(0,16,ConfigManager::migrationPending()?"Migration pending":"Config recovery");
+      UI::oledText(0,30,"Use SD / web UI");DisplayManager::present();return;
     }
-
-    if (first > 0)                UI::oledText(118, 0,  "^");
-    if (first + maxLines < total) UI::oledText(118, 54, "v");
-
-    DisplayManager::present();
-  }
-
-  static void enterRatePicker_() {
-    uint16_t cur = s_cfg ? s_cfg->sampleRateHz : Rates::kList[0];
-    int idx = Rates::indexOf(cur);
-    s_rateIdx = (idx >= 0) ? (uint8_t)idx : 0;
-    s_state = State::RatePicker;
-    drawRatePicker_();
-  }
-
-  static void applyRate_() {
-    if (LoggingManager::configurationLocked()) {
-      UI::toastModal("Stop log", 2000, 1);
-      deferUiFor(2000);
-      return;
+    UI::oledText(0,12,String("Active: ")+ConfigManager::get().recordingProfileName);
+    const uint8_t first=s_profileIndex>2?s_profileIndex-2:0;
+    for(uint8_t row=0;row<3 && first+row<document->profileCount();++row) {
+      const auto* profile=document->profile(first+row);
+      UI::oledText(0,24+row*10,String(first+row==s_profileIndex?"> ":"  ")+profile->name);
     }
-
-    uint16_t hz = Rates::kList[s_rateIdx];
-    LoggingManager::setSampleRateHz(hz);
-    if(ConfigManager::get().sampleRateHz!=hz) {UI::toastModal("Rate not saved",2000,1);return;}
-    UI::toastModal(String("Rate: ") + hz + " Hz", 2000, 1);
-    deferUiFor(2000);
-    s_state = State::Main;
-    drawMain_();
+    UI::oledText(0,54,"Enter: review activation");DisplayManager::present();
+  }
+  static void enterProfilePicker_() {
+    s_profileIndex=0;s_state=State::ProfilePicker;drawProfilePicker_();
+  }
+  static void drawProfileActivation_() {
+    UI::clear(UI::TARGET_OLED);drawHeader_("Activate profile?");
+    const auto* document=RecordingProfiles::currentDocument();
+    for(uint8_t i=0;document && i<document->profileCount();++i) {
+      const auto* profile=document->profile(i);
+      if(!strcmp(profile->id,s_profileTarget))UI::oledText(0,20,profile->name);
+    }
+    UI::oledText(0,42,"Enter: Activate");UI::oledText(0,54,"Left: Cancel");DisplayManager::present();
+  }
+  static void applyProfile_() {
+    const auto* document=RecordingProfiles::currentDocument();
+    const auto* profile=document?document->profile(s_profileIndex):nullptr;
+    if(!profile)return;
+    snprintf(s_profileTarget,sizeof s_profileTarget,"%s",profile->id);
+    snprintf(s_profileRevision,sizeof s_profileRevision,"%s",RecordingProfiles::currentRevision());
+    s_state=State::ProfileActivate;guardEnterRight();drawProfileActivation_();
+  }
+  static void activateProfile_() {
+    RecordingProfiles::ProfileMutation mutation;mutation.change=RecordingProfiles::ProfileChange::Activate;
+    snprintf(mutation.profileId,sizeof mutation.profileId,"%s",s_profileTarget);
+    RecordingProfiles::CommitResult result;
+    if(!RecordingProfiles::changeProfile(mutation,s_profileRevision,result)) {
+      UI::toastModal(result.detail,2500,1);return;
+    }
+    UI::toastModal("Applying profile",1500,1);s_state=State::Main;deferUiFor(1500);drawMain_();
   }
 
   static void drawLogFormatPicker_() {
@@ -1649,15 +1546,7 @@ namespace {
       return;
     }
 
-    if(ConfigManager::migrationPending()) {
-      if((s_migrationPage+1u)*63u<s_migrationReview.length()) { UI::toastModal("Review all changes",1500,1); return; }
-      char error[128]{};
-      const auto result=ProductionConfigMigrationApply::accept(s_migrationRevision.c_str(),error,sizeof(error));
-      if(result==ProductionConfigMigrationApply::Result::Rejected) {UI::toastModal(error,2500,1);return;}
-      const bool applied=result==ProductionConfigMigrationApply::Result::Applied;
-      UI::toastModal(applied?"Migration accepted":"Saved; restart to apply",2000,1);
-      s_state=State::Settings; drawSettings_();return;
-    }
+    if(ConfigManager::migrationPending()) {UI::toastModal("Review migration in web UI",2000,1);return;}
     const LogFormat format = kLogFormatOptions[s_logFormatIdx];
     if(!ConfigManager::setLogFormat(format)) {UI::toastModal("Format not saved",2000,1);return;}
     UI::toastModal(String("Format: ") + ConfigManager::logFormatLabel(format), 2000, 1);
@@ -1831,8 +1720,6 @@ void MenuSystem::requestOpen() {
   if (s_state == State::Inactive) {
     MLOG("[MENU] requestOpen -> Inactive -> Main (sel=%u)\n", (unsigned)s_mainSel);
     s_state = State::Main;
-    s_sensorSel = 0;
-    s_sensorTop = 0;
     s_calUiPhase= CalUiPhase::Idle;
     touch();
     guardEnterRight();          // <-- ADD THIS LINE
@@ -1844,6 +1731,7 @@ void MenuSystem::requestOpen() {
 }
 
 void MenuSystem::requestClose() {
+  if(!SensorManager::endTemporaryCalibration()) {UI::toastModal("Calibration cleanup pending",1500,1);return;}
   UI::endModal();
   s_wsPending = false;
   s_lastRangeTrackMs = 0;
@@ -1873,9 +1761,9 @@ void MenuSystem::requestSleep() {
 void MenuSystem::onNav(Dir d, ButtonEvent ev) {
   if (s_state == State::Inactive) return;
 
-  MLOG("[MENU] onNav dir=%s ev=%d state=%s mainSel=%u sensorSel=%u\n",
+  MLOG("[MENU] onNav dir=%s ev=%d state=%s mainSel=%u\n",
        dirName(d), (int)ev, stateName(s_state),
-       (unsigned)s_mainSel, (unsigned)s_sensorSel);
+       (unsigned)s_mainSel);
 
   if (ev != BUTTON_PRESSED && ev != BUTTON_RELEASED && ev != BUTTON_HELD) {
     touch();
@@ -2001,38 +1889,21 @@ void MenuSystem::onNav(Dir d, ButtonEvent ev) {
       break;
     }
 
-    case State::SensorsList: {
-      const uint8_t n = ConfigManager::sensorCount();
-      if (n == 0) { if (d == Dir::Left) { s_state = State::Main; redraw_(); } return; }
-
-      if (d == Dir::Up)    { s_sensorSel = (uint8_t)((s_sensorSel + n - 1) % n); redraw_(); return; }
-      if (d == Dir::Down)  { s_sensorSel = (uint8_t)((s_sensorSel + 1) % n);     redraw_(); return; }
-      if (d == Dir::Left)  { s_state = State::Main; redraw_(); return; }
-      if ((d == Dir::Enter || d == Dir::Right) && ev == BUTTON_PRESSED) {
-        if (activateCurrentSelection_()) return;
+    case State::ProfilePicker: {
+      if(d==Dir::Left) {s_state=State::Main;drawMain_();return;}
+      const auto* document=RecordingProfiles::currentDocument();
+      if(ev==BUTTON_PRESSED && document) {
+        if(d==Dir::Up && s_profileIndex)--s_profileIndex;
+        else if(d==Dir::Down && s_profileIndex+1<document->profileCount())++s_profileIndex;
+        else if((d==Dir::Enter || d==Dir::Right) && millis()>=s_enterGuardUntilMs) {applyProfile_();return;}
+        drawProfilePicker_();
       }
-      break;
+      return;
     }
-
-    case State::RatePicker: {
-      if (d == Dir::Left && (ev == BUTTON_PRESSED || ev == BUTTON_RELEASED)) {
-        s_state = State::Main; drawMain_(); return;
-      }
-
-      if (ev == BUTTON_PRESSED) {
-        if (d == Dir::Up)   { if (s_rateIdx > 0) --s_rateIdx; drawRatePicker_(); return; }
-        if (d == Dir::Down) { if (s_rateIdx + 1 < (int)Rates::kCount) ++s_rateIdx; drawRatePicker_(); return; }
-
-        // ✅ Commit on PRESSED (after the guard window), not RELEASED
-        if ((d == Dir::Enter || d == Dir::Right) && millis() >= s_enterGuardUntilMs) {
-          if (activateCurrentSelection_()) return;
-        }
-      }
-      if ((d == Dir::Enter || d == Dir::Right) && ev == BUTTON_PRESSED) {
-        if (activateCurrentSelection_()) return;
-      }
-      break;
-    }
+    case State::ProfileActivate:
+      if(d==Dir::Left) {s_state=State::ProfilePicker;drawProfilePicker_();return;}
+      if(ev==BUTTON_PRESSED && (d==Dir::Enter || d==Dir::Right) && millis()>=s_enterGuardUntilMs)activateProfile_();
+      return;
 
     case State::LogFormatPicker: {
       if(ConfigManager::migrationPending() && ev==BUTTON_PRESSED) {
@@ -2188,7 +2059,7 @@ void MenuSystem::onNav(Dir d, ButtonEvent ev) {
         if((d==Dir::Enter || d==Dir::Right) && ev==BUTTON_PRESSED)activateCanOrientation_();
         drawCalibDetail_();return;
       }
-      Sensor* s = SensorManager::at(s_calSel);
+      Sensor* s = SensorManager::getConfiguredSensor(s_calSel);
       if (!s) { s_state = State::CalibSensors; s_calUiPhase = CalUiPhase::Idle; drawCalibSensors_(); return; }
 
       // Navigation across rows depends on the active calibration workflow.

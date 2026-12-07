@@ -15,6 +15,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
+from .native_streams import is_native, coverage_window, consumer_frame, continuous_intervals, align_signal
 
 from .gps_semantics import gps_source_kind, resolve_gps_columns
 from .route_geometry import (
@@ -229,15 +230,23 @@ def derive_spatial_context(
         return _empty_result(base_meta, status="disabled", warnings=[])
 
     primary = session.get("df")
-    if not isinstance(primary, pd.DataFrame) or "time_s" not in primary.columns:
+    if is_native(session):
+        bounds = coverage_window(session)
+        primary = pd.DataFrame({"time_s": []})
+        finite_primary_time = np.array(bounds if bounds else [], dtype=float)
+        base_meta["recording_bounds"] = copy.deepcopy(session.get("meta", {}).get("recording_bounds"))
+        base_meta["time_scope"] = "acquisition_bounds_or_observed_coverage; unknown STOP retained"
+    elif not isinstance(primary, pd.DataFrame) or "time_s" not in primary.columns:
         return _empty_result(
             base_meta,
             status="unavailable",
             warnings=["spatial_context_primary_time_unavailable"],
         )
 
+    else:
+        primary_time = _numeric(primary["time_s"])
+        finite_primary_time = primary_time[np.isfinite(primary_time)]
     primary_time = _numeric(primary["time_s"])
-    finite_primary_time = primary_time[np.isfinite(primary_time)]
     if finite_primary_time.size < 2:
         return _empty_result(
             base_meta,
@@ -310,6 +319,14 @@ def derive_spatial_context(
         if active_mask_available
         else np.zeros(centres.shape, dtype=bool)
     )
+    if is_native(session):
+        sources = [(key, frame) for key, frame in session.get("stream_dfs", {}).items()
+                   if key.endswith("_processed") and ACTIVE_MASK_COLUMN in frame]
+        active_mask_available = bool(sources)
+        spatial_active = np.zeros(centres.shape, dtype=bool)
+        for key, _ in sources:
+            values = align_signal(session, key + "::" + ACTIVE_MASK_COLUMN, representative_time)
+            spatial_active |= np.isfinite(values) & (values >= 1.)
     metric_eligible = distance_eligible & spatial_active
     if not active_mask_available:
         warnings.append("spatial_context_activity_mask_unavailable")
@@ -606,13 +623,17 @@ def scope_spatial_context_to_track(
         )
 
     primary = session.get("df")
-    if not isinstance(primary, pd.DataFrame) or "time_s" not in primary.columns:
+    bounds = coverage_window(session) if is_native(session) else None
+    if bounds is not None:
+        finite_primary_time = np.array(bounds, dtype=float)
+    elif not isinstance(primary, pd.DataFrame) or "time_s" not in primary.columns:
         return _empty_track_scope_result(
             metadata,
             warning="spatial_context_track_scope_primary_time_unavailable",
         )
-    primary_time = _numeric(primary["time_s"])
-    finite_primary_time = primary_time[np.isfinite(primary_time)]
+    else:
+        primary_time = _numeric(primary["time_s"])
+        finite_primary_time = primary_time[np.isfinite(primary_time)]
     if finite_primary_time.size < 2:
         return _empty_track_scope_result(
             metadata,
@@ -1410,6 +1431,16 @@ def _evaluate_distance_candidate(
         & np.isfinite(implied_speed)
         & (implied_speed <= maximum_allowed_speed)
     )
+    if source.metadata.get("data_layout") == "native_multistream_v1":
+        run_ids = np.full(len(frame), -1, dtype=int)
+        source_frame = frame.rename(columns={source.time_column: "time_s"}) if source.time_column != "time_s" else frame
+        source_frame = source_frame.copy()
+        source_frame.loc[~valid, [source.latitude_column, source.longitude_column]] = np.nan
+        for number, run in enumerate(continuous_intervals(source_frame, [source.latitude_column, source.longitude_column], max_gap_s=max_gap_s)):
+            run_ids[run] = number
+        groups = run_ids[order][keep_observation]
+        positions = order[keep_observation]
+        continuous_pairs &= (groups[:-1] >= 0) & (groups[:-1] == groups[1:]) & (np.diff(positions) > 0)
     valid_pairs = continuous_pairs & (ds > 1.0e-9)
     if not valid_pairs.any():
         diagnostic["reason"] = "no_valid_distance_intervals"
@@ -1507,7 +1538,7 @@ def _suspension_activity(
         purpose=f"{end} spatial suspension activity",
         allow_missing=True,
     )
-    primary = session.get("df")
+    primary = consumer_frame(session, column) if column is not None and is_native(session) else session.get("df")
     signals = ((session.get("meta") or {}).get("signals") or {})
     if column is None or not isinstance(primary, pd.DataFrame) or column not in primary.columns:
         return None
@@ -1544,6 +1575,11 @@ def _suspension_activity(
         & active[:-1]
         & active[1:]
     )
+    if is_native(session):
+        same_interval = np.zeros(len(primary_time) - 1, dtype=bool)
+        for run in continuous_intervals(primary, [column]):
+            same_interval[run[:-1]] = True
+        valid &= same_interval
     starts = start[valid]
     ends = end_distance[valid]
     movement = movement[valid]

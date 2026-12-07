@@ -2817,7 +2817,7 @@ class ImportSourceRunner:
                     run_id=run_id,
                     session_id=session_id,
                     description=session_description,
-                    contracts={"session": "v0.x", "events": "v0.x", "metrics": "v0.x"},
+                    contracts={"session": "native_multistream_v1" if session.get("meta", {}).get("data_layout") == "native_multistream_v1" else "v0.x", "events": "v0.x", "metrics": "v0.x"},
                     source=source_manifest,
                     summary=self._session_summary(session),
                 )
@@ -2958,6 +2958,9 @@ class ImportSourceRunner:
         return run_id
 
     def _session_summary(self, session: Mapping[str, Any]) -> Dict[str, Any]:
+        from .native_streams import is_native, native_summary
+        if is_native(session):
+            return native_summary(session)
         df = session.get("df")
         if not isinstance(df, pd.DataFrame) or df.empty or "time_s" not in df.columns:
             return {}

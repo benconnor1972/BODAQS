@@ -4,6 +4,31 @@ Shared language for the logger, sensor nodes and recorded sensor data.
 
 ## Language
 
+**Best-effort recording**:
+A recording policy that allows available, usable requested sensors to participate
+when other requested sensors are unavailable, while making omissions explicit.
+
+**Strict recording**:
+A recording policy that requires at least one requested sensor and all requested
+sensors to be available and usable before recording begins, and ends the
+recording if a participating sensor is lost or suffers terminal acquisition failure.
+
+**Recording profile**:
+A named recording recipe selecting participation, capture settings and recording
+policy for sensors in a shared installation.
+
+**Capture mode**:
+A sensor-specific acquisition and retained-sample choice that determines the
+temporal detail and interpretation of its recorded measurements.
+
+**Sensor installation**:
+The shared description of a sensor's identity, physical connection, measurement
+role, calibration and mounting context.
+
+**Diagnostic-only session**:
+A recording containing session, configuration and health evidence without any
+participating measurement sensors.
+
 **Logger web bundle**:
 The versioned collection of presentation resources that provides the logger's
 normal browser interface.

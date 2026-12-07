@@ -67,7 +67,7 @@ def reconstruct_string_pots(metadata, catalog, frames):
         if derived_key in frames:
             warnings.append(f'string_pot_raw_only:{key}:stream_key_collision')
             continue
-        derived=frame.loc[:,[c for c in ('time_s','sequence','native_tick','status_flags','tracking_epoch','tracking_quality') if c in frame]].copy()
+        derived=frame.loc[:,[c for c in ('time_s','clock_epoch','continuity_segment','sequence','native_tick','status_flags','tracking_epoch','tracking_quality') if c in frame]].copy()
         # Settling holds and uncertain tracking cannot establish displacement.
         invalid=(frame.tracking_quality.astype('uint64') & (2|4|8|16|64))!=0
         quality=frame.tracking_quality.astype('uint64')

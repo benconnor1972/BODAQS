@@ -8,7 +8,8 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-from bodaqs_analysis.artifacts import ArtifactStore, list_event_types, list_metric_event_types
+from bodaqs_analysis.artifacts import ArtifactStore, list_event_types, list_metric_event_types, load_session_artifacts
+from bodaqs_analysis.native_streams import is_native, signal_frame
 
 from .errors import InvalidRequestError, LibraryApiError, SessionNotFoundError, TimeseriesUnavailableError
 from .ids import make_session_ref_id
@@ -56,6 +57,10 @@ def query_signals(
         _require_session_dir(store, run_id=run_id, session_id=session_id, session_key=session_key)
 
         meta = _read_json_object(store.path_session_meta(run_id, session_id))
+        if is_native({"meta": meta}):
+            loaded = load_session_artifacts(store, run_id=run_id, session_id=session_id)
+            response_sessions.append(_native_signal_query(loaded, signal_requests, session_ref, library_id, warnings))
+            continue
         df_path = store.path_session_df(run_id, session_id)
         if not df_path.exists():
             raise TimeseriesUnavailableError(
@@ -129,11 +134,39 @@ def query_signals(
 
     return {
         "schema": SIGNAL_QUERY_SCHEMA,
-        "version": QUERY_VERSION,
+        "version": 2 if any(item.get("data_layout") == "native_multistream_v1" for item in response_sessions) else QUERY_VERSION,
         "encoding": "json_arrays",
         "sessions": response_sessions,
         "warnings": warnings,
     }
+
+
+def _native_signal_query(session, requests, reference, library_id, warnings):
+    payloads = []
+    registry = session.get("meta", {}).get("signals", {})
+    for index, item in enumerate(requests):
+        role = _optional_text(item.get("role")) or _optional_text(item.get("signal_role")) or f"signal_{index+1}"
+        requested = dict(item)
+        stream = requested.get("stream_name")
+        available = [key for key, value in registry.items() if not stream or value.get("stream") == stream]
+        if stream and requested.get("column") and "::" not in str(requested["column"]):
+            requested["column"] = str(stream) + "::" + str(requested["column"])
+        try:
+            spec = _resolve_signal_request(requested, meta=session["meta"], available_columns=available)
+            frame, field, info = signal_frame(session, spec["column"])
+        except (LibraryApiError, KeyError) as error:
+            warnings.append({"session_key": reference["session_key"], "role": role,
+                "code": getattr(error, "code", "signal_unavailable"), "message": str(error)})
+            continue
+        payloads.append({"role": role, **_signal_payload(spec), "stream_name": info["stream"], "field": field,
+            "values": _numeric_values(frame[field]),
+            "time": {"column": "time_s", "unit": "s", "values": _numeric_values(frame.time_s)} if "time_s" in frame else None,
+            "continuity": {key: _numeric_values(frame[key]) for key in ("clock_epoch", "continuity_segment") if key in frame}})
+    return {"session": _response_session(reference, library_id=library_id), "data_layout": "native_multistream_v1",
+        "time": None, "signals": payloads,
+        "sampling": {"mode": "native", "distribution_correct": True,
+            "source_points_by_signal": {value["role"]: len(value["values"]) for value in payloads}},
+        "recording_bounds": session.get("meta", {}).get("recording_bounds")}
 
 
 def query_events(

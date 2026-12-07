@@ -16,6 +16,8 @@ public:
 };
 struct LoggerConfig {
   uint16_t sampleRateHz = 1000;
+  char recordingProfileId[37]{},recordingProfileName[32]{};
+  bool recordingBestEffort=false;
   SensorSpec sensors[2];
   uint8_t sensorCount() const { return 2; }
   bool getSensorSpec(uint8_t index, SensorSpec& out) const { out = sensors[index]; return true; }
@@ -54,6 +56,7 @@ bool describeSensorColumnAt(uint16_t, SensorColumnDescriptor& out, bool) {
   return true;
 }
 }
+// ACTUAL_FINGERPRINT
 // PRODUCTION_JSON
 int main(int argc,char**) {
   stringMode=argc>1;

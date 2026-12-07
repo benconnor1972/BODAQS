@@ -1,4 +1,6 @@
+#include <new>
 #include "AnalogPotSensor.h"
+#include "CalibrationActivity.h"
 #include <Arduino.h>
 #include <math.h>
 #include <string.h>
@@ -267,7 +269,7 @@ bool AnalogPotSensor::setCalibration(const CalibrationState& state) {
 
 
 bool AnalogPotSensor::beginCalibration(CalMode mode) {
-  if(!ConfigManager::configurationMutable()) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
   if (mode == CalMode::NONE) return false;
 
   cal_ = CalState{}; // reset everything
@@ -278,11 +280,12 @@ bool AnalogPotSensor::beginCalibration(CalMode mode) {
 }
 
 bool AnalogPotSensor::updateCalibration(int32_t latestCounts) {
-  if(!ConfigManager::configurationMutable()) return false;
-  if (cal_.phase != CalPhase::ACTIVE) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
+  if (cal_.phase != CalPhase::ACTIVE || latestCounts==INT32_MIN || latestCounts==INT32_MAX) return false;
 
   ++cal_.samples;
 
+  if(cal_.mode==CalMode::ZERO && cal_.samples==1)cal_.min_counts=latestCounts;
   if (cal_.mode == CalMode::RANGE) {
     // RANGE is a 2-point capture with LABELLED endpoints:
     //  - 1st sample: zero-travel endpoint
@@ -301,11 +304,13 @@ bool AnalogPotSensor::updateCalibration(int32_t latestCounts) {
 }
 
 bool AnalogPotSensor::finishCalibration(bool persist) {
-  if(!ConfigManager::configurationMutable()) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
+  if(!persist) {cal_=CalState{};return true;}
   if (cal_.phase != CalPhase::ACTIVE) return false;
 
   if (cal_.mode == CalMode::ZERO) {
-    const int32_t now = currentRawCounts();
+    const int32_t now=cal_.min_counts!=INT32_MAX?cal_.min_counts:currentRawCounts();
+    if(now==INT32_MIN || now==INT32_MAX)return false;
     if(persist) { const char* keys[]={"installed_zero_count"}; const String values[]={String(now)};
       if(!ConfigManager::saveSensorParamsByName(name(),keys,values,1)) return false; }
     installed_zero_count_ = now;
@@ -374,12 +379,54 @@ CalibrationState AnalogPotSensor::calibration() const {
   return cs;
 }
 
+bool AnalogPotSensor::observeLoggingReadiness(const LoggerConfig&, uint16_t, char* error, size_t capacity) const {
+  const bool available = m_ain >= 0 ? AnalogInputManager::available(uint8_t(m_ain)) : AnalogInputManager::gpioAvailable(m_pin);
+  if (!available && error && capacity) snprintf(error, capacity, "Analog input unavailable on this board");
+  return available;
+}
+bool AnalogPotSensor::prepareLoggingStart(const LoggerConfig& config, uint16_t rate, char* error, size_t capacity) {
+  m_profileRecording = config.recordingProfileId[0] != 0;
+  m_nativeRateHz = rate;
+  if (m_profileRecording && (!rate || rate > 2000)) {
+    if (error && capacity) snprintf(error, capacity, "Unsupported analog capture rate");
+    return false;
+  }
+  return true;
+}
+bool AnalogPotSensor::startLoggingSession(char* error, size_t capacity) {
+  if (m_profileRecording && !m_nativeCounts.begin(m_nativeRateHz)) {
+    if (error && capacity) snprintf(error, capacity, "Analog recording queue reservation failed");
+    return false;
+  }
+  onLoggingStart(); return true;
+}
+bool AnalogPotSensor::describeBdqV2Stream(uint16_t id, BdqV2StreamDescriptor& out) {
+  return m_profileRecording && m_nativeCounts.describe(id, name(), out);
+}
+void AnalogPotSensor::publishAcquisitionCounts(int32_t counts, uint64_t hostUs, uint16_t status, uint32_t sequence, uint64_t startedUs) {
+  publishAcquiredCounts(counts, uint32_t(hostUs), status);
+  if (m_profileRecording) (void)m_nativeCounts.observe(counts, hostUs, status, sequence, startedUs ? startedUs : hostUs);
+}
+bool AnalogPotSensor::describeRuntimeDiagnostics(SensorRuntimeDiagnostics& out) const {
+  if (!m_profileRecording) return false;
+  out = SensorRuntimeDiagnostics{}; out.present = true;
+  snprintf(out.sensorName, sizeof(out.sensorName), "%s", name());
+  snprintf(out.kind, sizeof(out.kind), "analog_native_counts");
+  const auto stats = m_nativeCounts.stats(); out.hasBdqV2Stream = true;
+  out.bdqV2RecordsEnqueued = stats.recordsEnqueued; out.bdqV2RecordsDequeued = stats.recordsDequeued;
+  out.bdqV2RecordsDropped = stats.recordsDropped; out.bdqV2RecordsRejected = stats.recordsRejected;
+  out.bdqV2QueueCapacity = uint16_t(m_nativeCounts.capacity()); out.bdqV2QueueHighWater = uint16_t(stats.recordQueueHighWater);
+  out.bdqV2FinalQueueDepth = uint16_t(m_nativeCounts.pending()); out.bdqV2NominalRateHz = m_nativeRateHz;
+  return true;
+}
+void AnalogPotSensor::onLoggingStop() { m_nativeCounts.stop(); }
+
 void AnalogPotSensor::onLoggingStart() {
 #if BODAQS_PRODUCTION_RECORDING
   m_recordRaw = true;
 #endif
 }
-void AnalogPotSensor::onLoggingFinalized() { m_recordRaw = false; }
+void AnalogPotSensor::onLoggingFinalized() { m_recordRaw = false; m_nativeCounts.finalize(); }
 
 uint8_t AnalogPotSensor::columnCount() const {
   if (m_recordRaw) return 1;
@@ -550,11 +597,13 @@ const ParamDef* AnalogPotSensor::paramDefs(size_t& count) {
   return defs;
 }
 
-Sensor* AnalogPotSensor::create(const char* instanceName, const ParamPack& params, bool mutedDefault) {
+Sensor* AnalogPotSensor::create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure) {
+  if (failure) *failure = SensorCreationFailure::None;
   Params p;
   loadParamsFromPack_(p, instanceName, params);
 
-  auto* obj = new AnalogPotSensor(p);
+  auto* obj = new(std::nothrow) AnalogPotSensor(p);
+  if (!obj) { if (failure) *failure = SensorCreationFailure::Allocation; return nullptr; }
   obj->setMuted(mutedDefault);
   return obj;
 }
@@ -587,6 +636,8 @@ void AnalogPotSensor::publishAcquiredCounts(int32_t counts,uint32_t tickUs,uint1
 }
 
 bool AnalogPotSensor::hasRawCounts() const {
+  const auto index=ConfigManager::findSensorByName(name());
+  if(index>=0 && CalibrationActivity::owns(index))return true;
 #if BODAQS_PRODUCTION_RECORDING
   PublishedSensorCounts::Value sample;
   return m_publishedCounts.read(sample) && !(sample.status&0x20);
@@ -596,6 +647,8 @@ bool AnalogPotSensor::hasRawCounts() const {
 }
 
 int32_t AnalogPotSensor::currentRawCounts() const {
+  const auto index=ConfigManager::findSensorByName(name());
+  if(index>=0 && CalibrationActivity::owns(index)) {bool valid=false;const auto value=readOnce(nullptr,&valid);return valid?value:INT32_MIN;}
 #if BODAQS_PRODUCTION_RECORDING
   PublishedSensorCounts::Value sample;
   return m_publishedCounts.read(sample)?sample.counts:0;

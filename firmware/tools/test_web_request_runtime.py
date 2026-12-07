@@ -17,6 +17,7 @@ def main():
 #include <cassert>
 #include <string>
 #include <iostream>
+namespace HttpFileSender { void abortResponse(WebServer& server) {server.client().stop();} }
 void feed(WebServer& server,RawStatus status,const char* data="") {
  server.rawIncoming.status=status;server.rawIncoming.buf=(uint8_t*)data;server.rawIncoming.currentSize=strlen(data);
  server.routes.at("/bounded2").upload();

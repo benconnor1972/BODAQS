@@ -18,6 +18,7 @@ protected:
 };
 
 bool responseOpen(WebServer& srv);
+void abortResponse(WebServer& srv);
 bool writeResponseChunk(WebServer& srv, const void* data, size_t len);
 bool sendText(WebServer& srv,
               int statusCode,

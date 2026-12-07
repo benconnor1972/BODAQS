@@ -32,6 +32,13 @@ TEST_BIN = $(BUILD_DIR)/test_runner.exe
 test: $(TEST_BIN)
 	@echo "Running tests..."
 	"$(TEST_BIN)"
+	$(PYTHON) ../tools/test_checked_persistence_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_recording_profiles_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_recording_session_evidence_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_independent_capture_cadence_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_independent_analog_bdq_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_logger_stream_timing_runtime.py --compiler "$(CXX)"
+	$(PYTHON) ../tools/test_calibration_capture_runtime.py
 	$(PYTHON) ../tools/test_web_bundle.py
 	$(PYTHON) ../tools/test_web_archive_runtime.py --compiler "$(CXX)"
 	$(PYTHON) ../tools/test_web_file_policy_runtime.py --compiler "$(CXX)"

@@ -1,5 +1,13 @@
 #include "ConfigManager.h"
+#include "CalibrationActivity.h"
 #include "ProductionConfigMigration.h"
+#include "RecordingProfileLegacyRead.h"
+#if defined(ARDUINO_ARCH_ESP32)
+#include "RecordingProfileMigration.h"
+#include "RecordingProfileLiveSettings.h"
+#include "RecordingProfileCardStorage.h"
+#include "RecordingProfileEvidence.h"
+#endif
 #include "StorageFilesystem.h"
 #include <vector>
 #include "SensorConfigEdit.h"
@@ -9,6 +17,8 @@
 #include "LoggingManager.h"
 #include "UploadModeManager.h"
 #include <new>
+#include <memory>
+#include <utility>
 #if defined(BODAQS_ESP32S3_MINI_N4R2)
 #include <esp_heap_caps.h>
 #endif
@@ -39,7 +49,7 @@ namespace {
 
   static char       g_cfgName[32] = "loggercfg";
   static SensorSpec g_specs[MAX_SENSORS];
-  static std::vector<String> g_typeTokens(MAX_SENSORS); // idle config text; keep out of constrained static DRAM
+  static std::vector<SensorConfigMetadata> g_metadata(MAX_SENSORS);
   // Stable backing for every ParamPack. Allocate after PSRAM startup and keep
   // it for the entire boot, including reloads and staged edit rollback.
 #if defined(BODAQS_ESP32S3_MINI_N4R2)
@@ -72,10 +82,14 @@ namespace {
   static uint8_t    g_specCount = 0;
   static uint8_t    g_expectedCount = 0;
   static LoggerConfig s_cfg;
+  static char s_configurationProblem[160] = {};
+  static std::atomic<bool> s_profileChangePending{false};
+  static char s_profileRevision[17] = {};
   static ProductionConfigMigration s_migration;
-  static Calibration g_cals[MAX_SENSORS];   // NEW: per-sensor calibration cache
-  constexpr uint8_t kCalSlots = uint8_t(sizeof(g_cals) / sizeof(g_cals[0]));
-  static CalModeMask g_calAllowed[MAX_SENSORS];  // 0xFF = inherit type defaults
+  static bool s_legacyLoading=false,s_legacyInvalid=false;
+  static bool s_legacyReviewPending=false,s_legacyExplicitPolicy=false;
+  static char s_legacyRevision[17]={};
+  constexpr uint8_t kCalSlots = MAX_SENSORS;
   static String calMaskToStr(CalModeMask m) {
     String out;
     if (m & CAL_ZERO)  { if (out.length()) out += ","; out += "ZERO"; }
@@ -165,6 +179,7 @@ namespace {
   static void copyStrBoundedButton_(const char* src, char* dst, size_t cap) {
     if (!dst || cap == 0) return;
     if (!src) { dst[0] = '\0'; return; }
+    if(s_legacyLoading && strlen(src)>=cap)s_legacyInvalid=true;
     strncpy(dst, src, cap - 1);
     dst[cap - 1] = '\0';
   }
@@ -187,11 +202,12 @@ namespace {
   static void copyStrBounded(const char* src, char* dst, size_t cap) {
     if (!dst || cap == 0) return;
     if (!src) { dst[0] = '\0'; return; }
+    if(s_legacyLoading && strlen(src)>=cap)s_legacyInvalid=true;
     strncpy(dst, src, cap - 1); dst[cap - 1] = '\0';
   }
 
-  static bool shouldPersistSensorKey_(uint8_t idx, const char* key) {
-    if (!key || !*key || idx >= g_specCount) return false;
+  static bool shouldPersistSensorKey_(const ParamPack& st, const char* key) {
+    if (!key || !*key) return false;
 
     // These were transient web-editor flags and were never runtime settings.
     if (strcasecmp(key, "__om_changed") == 0 ||
@@ -223,8 +239,7 @@ namespace {
     // `pin` is a legacy fallback for analog sensors. When `ain` is present,
     // the physical GPIO is board-derived and `pin` becomes redundant noise.
     if (strcasecmp(key, "pin") == 0) {
-      const ParamStore& st = g_stores[idx];
-      for (uint8_t i = 0; i < st.count; ++i) {
+      for (uint8_t i = 0; i < st.size(); ++i) {
         const char* k = st.keyAt(i);
         if (k && strcasecmp(k, "ain") == 0) return false;
       }
@@ -313,17 +328,76 @@ namespace {
     }
   }
 
+  static void initializeSensor_(SensorSpec& spec, ParamStore& parameters,
+      SensorConfigMetadata& metadata, SensorType type, const char* name) {
+    spec = SensorSpec{};
+    spec.type = type;
+    copyStrBounded(name && *name ? name : "sensor", spec.name, sizeof(spec.name));
+    seedParamDefaults_(type, parameters);
+    metadata = SensorConfigMetadata{};
+    spec.params.bind(&parameters);
+    spec.metadata = &metadata;
+  }
+
+  static bool eraseSensor_(SensorSpec* specs, ParamStore* parameters,
+      SensorConfigMetadata* metadata, uint8_t& count, uint8_t index) {
+    if (count > MAX_SENSORS || index >= count) return false;
+    for (uint8_t i = index; i + 1 < count; ++i) {
+      specs[i] = specs[i + 1];
+      parameters[i] = parameters[i + 1];
+      metadata[i] = metadata[i + 1];
+      specs[i].params.bind(&parameters[i]);
+      specs[i].metadata = &metadata[i];
+    }
+    const uint8_t last = --count;
+    specs[last] = SensorSpec{};
+    parameters[last].clear();
+    metadata[last] = SensorConfigMetadata{};
+    specs[last].params.bind(&parameters[last]);
+    specs[last].metadata = &metadata[last];
+    return true;
+  }
+
   static void syncConfigSensorsFromStores_() {
     s_cfg.sensorN = (g_specCount <= MAX_SENSORS) ? g_specCount : MAX_SENSORS;
     for (uint8_t i = 0; i < s_cfg.sensorN; ++i) {
       g_specs[i].params.bind(&g_stores[i]);
+      g_specs[i].metadata = &g_metadata[i];
       s_cfg.sensors[i] = g_specs[i];
       s_cfg.sensors[i].params.bind(&g_stores[i]);
+      s_cfg.sensors[i].metadata = &g_metadata[i];
     }
     for (uint8_t i = s_cfg.sensorN; i < MAX_SENSORS; ++i) {
       s_cfg.sensors[i] = SensorSpec{};
     }
     g_cfg = s_cfg;
+  }
+
+  using PreparedMetadata = std::unique_ptr<SensorConfigMetadata[]>;
+  static PreparedMetadata prepareMetadata_(const LoggerConfig& config) {
+    // Prepare allocating metadata copies before changing any live values. A
+    // String allocation failure must not publish a partially identified sensor.
+    std::unique_ptr<SensorConfigMetadata[]> metadata(new (std::nothrow) SensorConfigMetadata[MAX_SENSORS]);
+    if (!metadata) return nullptr;
+    for (uint8_t i = 0; i < config.sensorCount(); ++i) {
+      const auto& source = config.sensors[i].metadata ? *config.sensors[i].metadata : g_metadata[i];
+      metadata[i] = source;
+      if (metadata[i].stableId != source.stableId || metadata[i].typeToken != source.typeToken) return nullptr;
+    }
+    return metadata;
+  }
+
+  static void publishConfiguration_(const LoggerConfig& config, PreparedMetadata metadata) {
+    for (uint8_t i = 0; i < config.sensorCount(); ++i) {
+      config.sensors[i].params.copyTo(g_stores[i]);
+      std::swap(g_metadata[i], metadata[i]);
+      g_specs[i] = config.sensors[i];
+      g_specs[i].params.bind(&g_stores[i]);
+      g_specs[i].metadata = &g_metadata[i];
+    }
+    g_specCount = config.sensorCount();
+    s_cfg = config;
+    syncConfigSensorsFromStores_();
   }
 
 
@@ -338,6 +412,7 @@ namespace {
       copyStrBounded("pot", s.name, sizeof(s.name));
       g_stores[idx].clear();
       s.params.bind(&g_stores[idx]);
+      s.metadata = &g_metadata[idx];
       g_specCount = idx + 1;
     }
     return &g_specs[idx];
@@ -345,7 +420,8 @@ namespace {
 
   // route a K/V into the correct sensor's store
   static void storeKV(uint8_t idx, const char* key, const char* val) {
-    if (paramStoresReady_() && idx < MAX_SENSORS) g_stores[idx].set(key, val);
+    if(s_legacyLoading && (strlen(key)>ParamStore::MAX_KEY_CHARS || strlen(val)>ParamStore::MAX_VALUE_CHARS)) {s_legacyInvalid=true;return;}
+    if (paramStoresReady_() && idx < MAX_SENSORS && !g_stores[idx].set(key,val) && s_legacyLoading) s_legacyInvalid=true;
   }
 
   static CalModeMask parseCalAllowedCSV(const char* csv) {
@@ -372,7 +448,8 @@ namespace {
 
   // Parse "HH:HH:HH:HH:HH:HH" into 6 bytes; returns true on success
   static bool parseMac(const char* s, uint8_t out[6]) {
-    if (!s) return false;
+    if(!s || strlen(s)!=17)return false;
+    for(unsigned i=0;i<17;++i) {if(i%3==2) {if(s[i]!=':')return false;} else if(!isxdigit(static_cast<unsigned char>(s[i])))return false;}
     int bytes[6];
     if (sscanf(s, "%x:%x:%x:%x:%x:%x", &bytes[0],&bytes[1],&bytes[2],&bytes[3],&bytes[4],&bytes[5]) != 6) return false;
     for (int i = 0; i < 6; ++i) { if (bytes[i] < 0 || bytes[i] > 255) return false; out[i] = (uint8_t)bytes[i]; }
@@ -431,12 +508,10 @@ namespace {
 // 32 compact ParamStores are too large for the task stack. Do not reload the
 // file to roll back: storage may still be unavailable after a failed write.
 struct SensorConfigEdit::State {
-  LoggerConfig config;
-  SensorSpec specs[MAX_SENSORS];
-  ParamStore stores[MAX_SENSORS];
-  String typeTokens[MAX_SENSORS];
-  Calibration calibrations[MAX_SENSORS];
-  CalModeMask allowed[MAX_SENSORS];
+  explicit State(const LoggerConfig& source) : config(source) {}
+  ~State() { delete candidate; }
+  OwnedLoggerConfig config;
+  OwnedLoggerConfig* candidate = nullptr;
   uint8_t count;
   uint8_t applicationStage = 0, nextSensor = 0;
   bool muteOnly = false;
@@ -451,17 +526,24 @@ const char* SensorConfigEdit::applicationError() { return applicationError_; }
 SensorConfigEdit::SensorConfigEdit() {
   if (!paramStoresReady_()) return;
   if (applicationPending() || LoggingManager::configurationLocked() || UploadModeManager::isActive()) return;
-  state_ = new (std::nothrow) State;
+  state_ = new (std::nothrow) State(s_cfg);
   if (!state_) return;
-  state_->config = s_cfg;
+  if (!state_->config.complete()) { delete state_; state_ = nullptr; return; }
   state_->count = g_specCount;
-  for (uint8_t i = 0; i < MAX_SENSORS; ++i) {
-    state_->specs[i] = g_specs[i];
-    state_->stores[i] = g_stores[i];
-    state_->typeTokens[i] = g_typeTokens[i];
-    state_->calibrations[i] = g_cals[i];
-    state_->allowed[i] = g_calAllowed[i];
-  }
+}
+
+LoggerConfig* SensorConfigEdit::candidate() {
+  if (!state_) return nullptr;
+  if (!state_->candidate) state_->candidate = new (std::nothrow) OwnedLoggerConfig(state_->config);
+  return state_->candidate && state_->candidate->complete() ? &state_->candidate->get() : nullptr;
+}
+
+bool SensorConfigEdit::appendSensor(SensorType type, const char* name) {
+  return candidate() && state_->candidate->appendSensor(type, name);
+}
+
+bool SensorConfigEdit::deleteSensor(uint8_t index) {
+  return candidate() && state_->candidate->deleteSensor(index);
 }
 
 bool SensorConfigEdit::prepareInstallationEdit_(const LoggerConfig& config,char* error,size_t capacity) {
@@ -471,10 +553,9 @@ bool SensorConfigEdit::prepareInstallationEdit_(const LoggerConfig& config,char*
     // Deletion compacts slots; match unchanged names before falling back to
     // the same slot for an explicit rename in an edit of the same size.
     int previous=-1;
-    for(uint8_t j=0;j<state_->count;++j)if(!strcasecmp(state_->specs[j].name,after.name)){previous=j;break;}
+    for(uint8_t j=0;j<state_->count;++j)if(!strcasecmp(state_->config.get().sensors[j].name,after.name)){previous=j;break;}
     if(previous<0 && config.sensorCount()==state_->count && i<state_->count)previous=i;
-    SensorSpec before=previous>=0?state_->specs[previous]:SensorSpec{};
-    ParamStore empty;before.params.bind(previous>=0?&state_->stores[previous]:&empty);
+    SensorSpec before=previous>=0?state_->config.get().sensors[previous]:SensorSpec{};
     for(uint8_t k=0;k<after.params.size();++k) {
       const char* key=after.params.keyAt(k);
       if(!protectedInstallationParam(key))continue;
@@ -501,36 +582,39 @@ bool SensorConfigEdit::onlyMuteChanged_(const LoggerConfig& config) const {
   if (applicationError_[0] || config.sensorCount() != state_->count) return false;
   // SensorConfigEdit edits sensor definitions. Rate/format changes also need
   // full application. Compare values rather than struct padding or ParamPacks.
-  if (config.sampleRateHz != state_->config.sampleRateHz ||
-      config.logFormat != state_->config.logFormat) return false;
+  if (config.sampleRateHz != state_->config.get().sampleRateHz ||
+      config.logFormat != state_->config.get().logFormat) return false;
   for (uint8_t i = 0; i < state_->count; ++i) {
     const auto& current = config.sensors[i];
-    const auto& previous = state_->specs[i];
+    const auto& previous = state_->config.get().sensors[i];
+    const auto& afterMetadata = current.metadata ? *current.metadata : g_metadata[i];
+    const auto& beforeMetadata = *previous.metadata;
     if (current.type != previous.type || strcmp(current.name, previous.name) ||
-        g_typeTokens[i] != state_->typeTokens[i] ||
-        g_calAllowed[i] != state_->allowed[i] ||
-        g_cals[i].enabled != state_->calibrations[i].enabled ||
-        g_cals[i].mode != state_->calibrations[i].mode ||
-        g_cals[i].r0_raw != state_->calibrations[i].r0_raw ||
-        g_cals[i].r1_raw != state_->calibrations[i].r1_raw ||
-        g_cals[i].capture_avg_ms != state_->calibrations[i].capture_avg_ms ||
-        g_cals[i].capture_n != state_->calibrations[i].capture_n ||
-        g_cals[i].ts_epoch_ms != state_->calibrations[i].ts_epoch_ms ||
-        g_cals[i].k_gain != state_->calibrations[i].k_gain ||
-        g_cals[i].k_offset != state_->calibrations[i].k_offset) return false;
-    const auto& before = state_->stores[i];
-    const auto& after = g_stores[i];
+        afterMetadata.typeToken != beforeMetadata.typeToken ||
+        afterMetadata.allowedCalibration != beforeMetadata.allowedCalibration ||
+        afterMetadata.calibration.enabled != beforeMetadata.calibration.enabled ||
+        afterMetadata.calibration.mode != beforeMetadata.calibration.mode ||
+        afterMetadata.calibration.r0_raw != beforeMetadata.calibration.r0_raw ||
+        afterMetadata.calibration.r1_raw != beforeMetadata.calibration.r1_raw ||
+        afterMetadata.calibration.capture_avg_ms != beforeMetadata.calibration.capture_avg_ms ||
+        afterMetadata.calibration.capture_n != beforeMetadata.calibration.capture_n ||
+        afterMetadata.calibration.ts_epoch_ms != beforeMetadata.calibration.ts_epoch_ms ||
+        afterMetadata.calibration.k_gain != beforeMetadata.calibration.k_gain ||
+        afterMetadata.calibration.k_offset != beforeMetadata.calibration.k_offset) return false;
+    const auto& before = previous.params;
+    const auto& after = current.params;
+    char value[ParamStore::MAX_VALUE_CHARS + 1];
     // The web form adds these transient flags even when only mute changed.
     auto transient = [](const char* key) {
       return !strcasecmp(key, "__om_changed") || !strcasecmp(key, "__id_changed");
     };
     for (uint8_t k = 0; k < before.size(); ++k) {
       if (transient(before.keyAt(k))) continue;
-      const char* value = after.get(before.keyAt(k));
-      if (!value || strcmp(value, before.valueAt(k))) return false;
+      if (!after.get(before.keyAt(k), value, sizeof(value)) ||
+          strcmp(value, before.valueAt(k))) return false;
     }
     for (uint8_t k = 0; k < after.size(); ++k) {
-      if (!transient(after.keyAt(k)) && !before.get(after.keyAt(k))) return false;
+      if (!transient(after.keyAt(k)) && !before.get(after.keyAt(k), value, sizeof(value))) return false;
     }
   }
   return true;
@@ -587,7 +671,13 @@ void SensorConfigEdit::serviceApplication() {
       }
       ++state.applicationStage;return;
     }
-    case 1: SensorManager::buildSensorsFromConfig(config);++state.applicationStage;return;
+    case 1: {
+      char error[160]{};
+      if (!SensorManager::buildSensorsFromConfig(config, error, sizeof(error))) {
+        finishApplication_(error); return;
+      }
+      ++state.applicationStage; return;
+    }
     case 2: SensorManager::applyConfig(config);++state.applicationStage;return;
     case 3:
       while(state.nextSensor<MAX_SENSORS) {
@@ -606,16 +696,16 @@ void SensorConfigEdit::serviceApplication() {
 SensorConfigEdit::~SensorConfigEdit() {
   if (!state_) return;
   if (!saved_) {
-    s_cfg = state_->config;
-    g_cfg = s_cfg;
+    s_cfg = state_->config.get();
     g_specCount = state_->count;
     for (uint8_t i = 0; i < MAX_SENSORS; ++i) {
-      g_specs[i] = state_->specs[i];
-      g_stores[i] = state_->stores[i];
-      g_typeTokens[i] = state_->typeTokens[i];
-      g_cals[i] = state_->calibrations[i];
-      g_calAllowed[i] = state_->allowed[i];
+      g_specs[i] = s_cfg.sensors[i];
+      s_cfg.sensors[i].params.copyTo(g_stores[i]);
+      g_specs[i].params.bind(&g_stores[i]);
+      g_specs[i].metadata = &g_metadata[i];
+      std::swap(g_metadata[i], *s_cfg.sensors[i].metadata);
     }
+    syncConfigSensorsFromStores_();
   }
   delete state_;
 }
@@ -676,12 +766,20 @@ static void copyStrBoundedC_(const char* src, char* dst, size_t dstsz) {
   dst[dstsz - 1] = '\0';
 }
 
+void ConfigManager::initializeDefaults(LoggerConfig& configuration) {
+  configuration = LoggerConfig{};
+  applyDefaultButtonBindings_(configuration);
+}
+
 void ConfigManager::begin(const char* filename) {
   if (filename && *filename) copyStrBounded(filename, g_cfgName, sizeof(g_cfgName));
 
-  s_cfg = LoggerConfig{};
+  initializeDefaults(s_cfg);
+  s_configurationProblem[0] = '\0';
+  s_profileChangePending = false;
+  s_profileRevision[0] = '\0';
   s_migration.inspect("",false);
-  applyDefaultButtonBindings_(s_cfg);
+  s_legacyReviewPending=false;s_legacyExplicitPolicy=false;s_legacyRevision[0]=0;
 
   g_specCount = 0;
   g_expectedCount = 0;
@@ -689,10 +787,11 @@ void ConfigManager::begin(const char* filename) {
 
   for (uint8_t i = 0; i < MAX_SENSORS; ++i) {
     g_stores[i].clear();
-    g_typeTokens[i]="";
+    g_metadata[i] = SensorConfigMetadata{};
     g_specs[i].params.bind(&g_stores[i]);
-    g_cals[i] = Calibration{};
-    g_calAllowed[i] = 0xFF;
+    g_specs[i].metadata = &g_metadata[i];
+    g_metadata[i].calibration = Calibration{};
+    g_metadata[i].allowedCalibration = 0xFF;
   }
 
   g_bindingDefCount  = 0;
@@ -704,11 +803,17 @@ void ConfigManager::begin(const char* filename) {
 
 String ConfigManager::configurationBlocker() {
   if (!paramStoresReady_()) return "Configuration parameter memory unavailable";
+  if (s_configurationProblem[0]) return s_configurationProblem;
+  if(CalibrationActivity::blocksConfiguration())return "Calibration acquisition owns configuration";
+  if (profileChangePending()) return "Applying recording profile configuration";
   if(SensorConfigEdit::applicationPending()) return "Applying saved sensor configuration";
   if(SensorConfigEdit::applicationError()[0]) return String("Saved configuration not applied: ")+SensorConfigEdit::applicationError();
 #if BODAQS_PRODUCTION_RECORDING
   if(migrationPending()) return "Review and accept production migration";
   for(uint8_t index=0;index<g_specCount;++index) {
+    // Profile participant applicability belongs to START policy, not global
+    // document validity. Muted/unsupported catalogue entries remain portable.
+    if (usesProfileDocument()) continue;
     if(g_specs[index].type==SensorType::Unknown) return String("Unsupported sensor type: ")+sensorTypeKey(index);
     String mode;
     if(g_specs[index].params.get("output_mode",mode)) {
@@ -720,22 +825,106 @@ String ConfigManager::configurationBlocker() {
   return "";
 }
 bool ConfigManager::configurationMutable() {
-  return paramStoresReady_() && !ImuInstallation::captureBusy.load() && !LoggingManager::configurationLocked() && !UploadModeManager::isActive() && !migrationPending();
+  return !CalibrationActivity::blocksConfiguration() && paramStoresReady_() && !usesProfileDocument() && !profileChangePending() && !s_configurationProblem[0] &&
+      !ImuInstallation::captureBusy.load() && !LoggingManager::recordingOrHandoffBusy() && !UploadModeManager::isActive() && !migrationPending();
+}
+bool ConfigManager::profileChangePending() { return s_profileChangePending.load(std::memory_order_acquire); }
+bool ConfigManager::profileConfigurationMutable() {
+  if (CalibrationActivity::blocksConfiguration() || !paramStoresReady_() || !usesProfileDocument() || s_configurationProblem[0] ||
+      profileChangePending() ||
+      SensorConfigEdit::applicationPending() || SensorConfigEdit::applicationError()[0] ||
+      ImuInstallation::captureBusy.load() || LoggingManager::recordingOrHandoffBusy() || UploadModeManager::isActive()) return false;
+  return true;
+}
+bool ConfigManager::calibrationOperationMutable(const char* sensorName) {
+  const auto index=findSensorByName(sensorName);
+  if(index>=0 && CalibrationActivity::owns(index))return paramStoresReady_() && !s_configurationProblem[0] && !profileChangePending() &&
+      !ImuInstallation::captureBusy.load() && !LoggingManager::recordingOrHandoffBusy() && !UploadModeManager::isActive();
+  return usesProfileDocument()?profileConfigurationMutable():configurationMutable();
+}
+bool ConfigManager::idleForStorageChanges() {
+  return !CalibrationActivity::blocksConfiguration() && !profileChangePending() && !SensorConfigEdit::applicationPending() &&
+      !ImuInstallation::captureBusy.load() && !LoggingManager::recordingOrHandoffBusy() && !UploadModeManager::isActive();
+}
+bool ConfigManager::legacyMigrationValid() { return !s_configurationProblem[0]; }
+bool ConfigManager::migrationHasExplicitPolicy() {
+#if defined(ARDUINO_ARCH_ESP32)
+  return s_legacyExplicitPolicy;
+#else
+  return !s_migration.originalValue("recording_best_effort").empty();
+#endif
+}
+const char* ConfigManager::legacyConfigurationPath() { return g_cfgName; }
+bool ConfigManager::beginManagedConfigurationChange() {
+  if (!paramStoresReady_() || !idleForStorageChanges()) return false;
+  bool expected=false;
+  return s_profileChangePending.compare_exchange_strong(expected,true,std::memory_order_acq_rel);
+}
+bool ConfigManager::beginProfileChange() {
+  if (!profileConfigurationMutable()) return false;
+  bool expected = false;
+  return s_profileChangePending.compare_exchange_strong(expected, true, std::memory_order_acq_rel);
+}
+void ConfigManager::endProfileChange() { s_profileChangePending.store(false, std::memory_order_release); }
+bool ConfigManager::usesProfileDocument() { return s_cfg.recordingProfileId[0] != '\0'; }
+void ConfigManager::setConfigurationProblem(const char* detail) {
+  snprintf(s_configurationProblem, sizeof(s_configurationProblem), "%s", detail ? detail : "");
+}
+bool ConfigManager::adoptProfileConfiguration(const LoggerConfig& configuration, const char* documentRevision) {
+  if (CalibrationActivity::blocksConfiguration() || !reserveParamStores_() || !configuration.recordingProfileId[0] || configuration.sensorCount() > MAX_SENSORS ||
+      ImuInstallation::captureBusy.load() || LoggingManager::recordingOrHandoffBusy() || UploadModeManager::isActive()) return false;
+  if (documentRevision) {
+    if (strlen(documentRevision) != 16) return false;
+    for (const char* part = documentRevision; *part; ++part) if (!isxdigit(static_cast<unsigned char>(*part))) return false;
+  }
+  auto metadata = prepareMetadata_(configuration);
+  if (!metadata) return false;
+  publishConfiguration_(configuration, std::move(metadata));
+  snprintf(s_profileRevision, sizeof(s_profileRevision), "%s", documentRevision ? documentRevision : "");
+  s_configurationProblem[0] = '\0';
+  return true;
 }
 bool ConfigManager::migrationPending() {
 #if BODAQS_PRODUCTION_RECORDING
-  return s_migration.pending();
+  #if defined(ARDUINO_ARCH_ESP32)
+  return !usesProfileDocument() && s_legacyReviewPending;
+#else
+  return !usesProfileDocument() && s_migration.pending();
+#endif
 #else
   return false;
 #endif
 }
-String ConfigManager::migrationRevision() { return s_migration.revision().c_str(); }
-String ConfigManager::migrationChanges() { return s_migration.changes().c_str(); }
-String ConfigManager::migrationProposedText() { return s_migration.proposed().c_str(); }
+String ConfigManager::migrationRevision() {
+#if defined(ARDUINO_ARCH_ESP32)
+  return s_legacyRevision;
+#else
+  return s_migration.revision().c_str();
+#endif
+}
+String ConfigManager::migrationChanges() {
+#if defined(ARDUINO_ARCH_ESP32)
+  return "Convert the flat file to /config/loggercfg.json with one selected Default profile.\n"
+    "Share logger/Wi-Fi, installation, connection and calibration settings.\n"
+    "Preserve saved mute states and native sensor capture settings in Default.\n"
+    "An explicit recording policy is retained; absent policy becomes best effort.\n"
+    "Stable identities are fixed by this proposal. The exact original is backed up and verified.\n"
+    "Comments/layout remain in the original backup. JSON becomes authoritative after acceptance.\n";
+#else
+  return s_migration.changes().c_str();
+#endif
+}
+String ConfigManager::migrationProposedText() {
+#if defined(ARDUINO_ARCH_ESP32)
+  return "Review the bounded JSON proposal through configuration API v2";
+#else
+  return s_migration.proposed().c_str();
+#endif
+}
 String ConfigManager::sensorTypeKey(uint8_t index) {
   if(index>=g_specCount) return "unknown";
   if(g_specs[index].type!=SensorType::Unknown) return typeKeyForSave(g_specs[index].type);
-  return g_typeTokens[index].length()?g_typeTokens[index]:String("unknown");
+  return g_metadata[index].typeToken.length()?g_metadata[index].typeToken:String("unknown");
 }
 ConfigManager::MigrationAcceptance ConfigManager::acceptMigrationConfiguration(const char* revision,char* error,size_t capacity) {
   auto fail=[&](const char* detail) { if(error && capacity) snprintf(error,capacity,"%s",detail); return MigrationAcceptance::Rejected; };
@@ -745,7 +934,13 @@ ConfigManager::MigrationAcceptance ConfigManager::acceptMigrationConfiguration(c
   (void)revision; return fail("No migration pending");
 #else
   if(!migrationPending()) return fail("No migration pending");
-  if(!revision || s_migration.revision()!=revision) return fail("Migration preview changed; reload it");
+  if(!revision || migrationRevision()!=revision) return fail("Migration preview changed; reload it");
+#if defined(ARDUINO_ARCH_ESP32)
+  RecordingProfiles::CommitResult result;
+  if(!RecordingProfiles::acceptLegacyMigration(revision,result))return fail(result.detail);
+  if(error && capacity)error[0]=0;
+  return MigrationAcceptance::SavedNotApplied;
+#else
   String current;
   if(!loadConfigText_(current) || s_migration.original()!=current.c_str()) return fail("Original configuration changed; reload it");
   const String backup=String(g_cfgName)+".original-"+revision;
@@ -766,12 +961,17 @@ ConfigManager::MigrationAcceptance ConfigManager::acceptMigrationConfiguration(c
   if(error && capacity) error[0]='\0';
   return MigrationAcceptance::Loaded;
 #endif
+#endif
 }
 bool ConfigManager::acceptMigration(const char* revision,char* error,size_t capacity) {
   return acceptMigrationConfiguration(revision,error,capacity)==MigrationAcceptance::Loaded;
 }
 bool ConfigManager::saveSensorParamsByName(const char* sensorName,
     const char* const* keys,const String* values,size_t count) {
+#if defined(ARDUINO_ARCH_ESP32)
+  if(usesProfileDocument()) {const auto index=findSensorByName(sensorName);return index>=0 && RecordingProfiles::saveSharedParameters(index,keys,values,count);}
+#endif
+  if (usesProfileDocument() || s_configurationProblem[0]) return false;
   if(LoggingManager::configurationLocked() || UploadModeManager::isActive() || migrationPending() || !sensorName || !*sensorName || !keys || !values || !count) return false;
   const int8_t index=findSensorByName(sensorName);
   if(index<0) return false;
@@ -816,8 +1016,8 @@ int8_t ConfigManager::findSensorByName(const char* name) {
 }
 
 static bool parseIPv4(const String& s, uint8_t out[4]) {
-  int a,b,c,d;
-  if (sscanf(s.c_str(), "%d.%d.%d.%d", &a,&b,&c,&d) != 4) return false;
+  int a,b,c,d;char tail;
+  if (sscanf(s.c_str(), "%d.%d.%d.%d%c", &a,&b,&c,&d,&tail) != 4) return false;
   if ((unsigned)a>255 || (unsigned)b>255 || (unsigned)c>255 || (unsigned)d>255) return false;
   out[0]=(uint8_t)a; out[1]=(uint8_t)b; out[2]=(uint8_t)c; out[3]=(uint8_t)d;
   return true;
@@ -827,7 +1027,7 @@ static void setIPv4OrZero_(const char* val, uint8_t out[4]) {
   if (!val || !*val) { out[0]=out[1]=out[2]=out[3]=0; return; }
   uint8_t tmp[4];
   if (parseIPv4(val, tmp)) memcpy(out, tmp, 4);
-  else { out[0]=out[1]=out[2]=out[3]=0; } // or "ignore"; your call
+  else {out[0]=out[1]=out[2]=out[3]=0;if(s_legacyLoading)s_legacyInvalid=true;}
 }
 
 static String fmtIPv4(const uint8_t ip[4]) {
@@ -1024,6 +1224,7 @@ bool ConfigManager::parseCanMasterMode(const char* text, CanMasterMode& out) {
 
 
 void ConfigManager::setSampleRateHz(uint16_t hz, bool persist) {
+  if (usesProfileDocument() || s_configurationProblem[0]) return;
   if (LoggingManager::configurationLocked() || migrationPending()) return;
   hz = Rates::nearest(hz);
 
@@ -1040,6 +1241,7 @@ void ConfigManager::setSampleRateHz(uint16_t hz, bool persist) {
 }
 
 bool ConfigManager::setLogFormat(LogFormat format, bool persist) {
+  if (usesProfileDocument() || s_configurationProblem[0]) return false;
 #if BODAQS_PRODUCTION_RECORDING
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
 #endif
@@ -1060,6 +1262,10 @@ bool ConfigManager::setLogFormat(LogFormat format, bool persist) {
 }
 
 void ConfigManager::setWifiMode(WiFiMode mode, bool persist) {
+#if defined(ARDUINO_ARCH_ESP32)
+  if(usesProfileDocument()) {if(persist)(void)RecordingProfiles::saveSharedWifiMode(mode);return;}
+#endif
+  if (usesProfileDocument() || s_configurationProblem[0]) return;
   if (LoggingManager::configurationLocked() || migrationPending()) return;
   LoggerConfig cfg = ConfigManager::get();
   if (cfg.wifiMode == mode) return;
@@ -1083,13 +1289,16 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
 
   // split key=value
   char* eq = strchr(line, '=');
-  if (!eq) return true;
+  if (!eq) return false;
   *eq = '\0';
   char* key = line;
   char* val = eq + 1;
   trimInPlace(key);
   trimInPlace(val);
+  if(!RecordingProfiles::legacyScalarValid(key,val))return false;
+  if(keyEquals(key,"recording_best_effort"))s_legacyExplicitPolicy=true;
 
+  if(keyEquals(key,"binding_count"))return true;
   // sensor_count (hint only)
   if (keyEquals(key, "sensor_count")) {
     long v = strtol(val, nullptr, 10);
@@ -1103,7 +1312,7 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
     const char* p = key + 6;
     char* endp = nullptr;
     long idx = strtol(p, &endp, 10);
-    if (idx < 0 || idx >= MAX_SENSORS || !endp || *endp != '.') return true;
+    if (idx < 0 || idx >= MAX_SENSORS || !endp || *endp != '.') return false;
     const char* sub = endp + 1;
 
     SensorSpec* sp = ensureSpec((uint8_t)idx);
@@ -1111,11 +1320,13 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
 
     if (!strcasecmp(sub, "type")) {
       sp->type = strToSensorType(val);
-      g_typeTokens[idx]=val;
+      g_metadata[idx].typeToken=val;
 #if BODAQS_PRODUCTION_RECORDING
       if(sp->type==SensorType::Unknown) {
+#if !defined(ARDUINO_ARCH_ESP32)
         const auto original=s_migration.originalValue("sensor"+std::to_string(idx)+".type");
-        if(!original.empty())g_typeTokens[idx]=original.c_str();
+        if(!original.empty())g_metadata[idx].typeToken=original.c_str();
+#endif
       }
 #endif
       return true;
@@ -1129,23 +1340,23 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
     if (!strcasecmp(sub, "muted")) { bool b; if (parseBool(String(val), b)) sp->mutedDefault = b; return true; }
     // --- Calibration keys (per sensor) ---
     if (!strcasecmp(sub, "cal_enabled")) {
-      bool b; if (parseBool(String(val), b)) g_cals[idx].enabled = b;
+      bool b; if (parseBool(String(val), b)) g_metadata[idx].calibration.enabled = b;
       return true;
     }
     if (!strcasecmp(sub, "cal_allowed")) {
-      g_calAllowed[idx] = parseCalAllowedCSV(val);
+      g_metadata[idx].allowedCalibration = parseCalAllowedCSV(val);
       return true;
     }
     if (!strcasecmp(sub, "cal_mode")) {
       const long mode = strtol(val, nullptr, 10);
-      g_cals[idx].mode = mode == 2 ? CalMode::RANGE : mode == 1 ? CalMode::ZERO : CalMode::NONE;
+      g_metadata[idx].calibration.mode = mode == 2 ? CalMode::RANGE : mode == 1 ? CalMode::ZERO : CalMode::NONE;
       return true;
     }
-    if (!strcasecmp(sub, "r0_raw"))         { g_cals[idx].r0_raw = (float)strtod(val,nullptr); return true; }
-    if (!strcasecmp(sub, "r1_raw"))         { g_cals[idx].r1_raw = (float)strtod(val,nullptr); return true; }
-    if (!strcasecmp(sub, "capture_avg_ms")) { long v=strtol(val,nullptr,10); if (v>=0 && v<=65535) g_cals[idx].capture_avg_ms=(uint16_t)v; return true; }
-    if (!strcasecmp(sub, "capture_n"))      { long v=strtol(val,nullptr,10); if (v>=0 && v<=65535) g_cals[idx].capture_n=(uint16_t)v;     return true; }
-    if (!strcasecmp(sub, "ts_epoch_ms"))    { g_cals[idx].ts_epoch_ms = (uint64_t)strtoull(val,nullptr,10); return true; }
+    if (!strcasecmp(sub, "r0_raw"))         { g_metadata[idx].calibration.r0_raw = (float)strtod(val,nullptr); return true; }
+    if (!strcasecmp(sub, "r1_raw"))         { g_metadata[idx].calibration.r1_raw = (float)strtod(val,nullptr); return true; }
+    if (!strcasecmp(sub, "capture_avg_ms")) { long v=strtol(val,nullptr,10); if (v>=0 && v<=65535) g_metadata[idx].calibration.capture_avg_ms=(uint16_t)v; return true; }
+    if (!strcasecmp(sub, "capture_n"))      { long v=strtol(val,nullptr,10); if (v>=0 && v<=65535) g_metadata[idx].calibration.capture_n=(uint16_t)v;     return true; }
+    if (!strcasecmp(sub, "ts_epoch_ms"))    { g_metadata[idx].calibration.ts_epoch_ms = (uint64_t)strtoull(val,nullptr,10); return true; }
 
 
 
@@ -1155,15 +1366,17 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
     return true;
   }
 
+  if (keyEquals(key,"production_config_revision")) return true;
+
   // ---- globals ----
   if (keyEquals(key, "logger_name"))    { copyStrBounded(val, cfg.loggerName, sizeof(cfg.loggerName)); return true; }
   if (keyEquals(key, "sample_rate_hz")) { long v=strtol(val,nullptr,10); if (v>=1 && v<=2000) cfg.sampleRateHz=Rates::nearest((uint16_t)v); return true; }
   if (keyEquals(key,"recording_best_effort")) { bool b; if(parseBool(String(val),b))cfg.recordingBestEffort=b; return true; }
-  if (keyEquals(key, "log_format")) { LogFormat f; if (ConfigManager::parseLogFormat(val, f)) cfg.logFormat = f; return true; }
+  if (keyEquals(key, "log_format")) { LogFormat f;if(!ConfigManager::parseLogFormat(val,f))return false;cfg.logFormat=f;return true; }
   if (keyEquals(key, "omit_metadata")) { bool b; if (ConfigManager::parseBool(String(val), b)) cfg.omitMetadata = b; return true; }
   if (keyEquals(key, "startup_log_to_sd")) { bool b; if (ConfigManager::parseBool(String(val), b)) cfg.startupLogToSd = b; return true; }
-  if (keyEquals(key, "can_master_mode")) { CanMasterMode mode; if (ConfigManager::parseCanMasterMode(val, mode)) cfg.canMasterMode = mode; return true; }
-  if (keyEquals(key, "timestamp_mode")) { if (!strcasecmp(val,"human")) cfg.timestampHuman=true; else if (!strcasecmp(val,"fast")) cfg.timestampHuman=false; return true; }
+  if (keyEquals(key, "can_master_mode")) { CanMasterMode mode;if(!ConfigManager::parseCanMasterMode(val,mode))return false;cfg.canMasterMode=mode;return true; }
+  if (keyEquals(key, "timestamp_mode")) { if (!strcasecmp(val,"human")) cfg.timestampHuman=true; else if (!strcasecmp(val,"fast")) cfg.timestampHuman=false;else return false;return true; }
   if (keyEquals(key, "tz"))             { copyStrBounded(val, cfg.tz, sizeof(cfg.tz)); return true; }
   if (keyEquals(key, "debounce_ms"))    { long v=strtol(val,nullptr,10); if (v>=0 && v<=1000) cfg.debounceMs=(uint16_t)v; return true; }
   if (keyEquals(key, "auto_sleep_idle_min")) { uint32_t ms; if (parseMinutesToMs_(val, ms)) cfg.autoSleepIdleMs = ms; return true; }
@@ -1177,14 +1390,12 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
     }
 
     LogLevel level;
-    if (Log_parseLevel(val, level)) {
-      cfg.logLevelOverride = (uint8_t)level;
-    }
-    return true;
+    if(!Log_parseLevel(val,level))return false;
+    cfg.logLevelOverride=(uint8_t)level;return true;
   }
 
     // ---- new-style WiFi globals ----
-  if (keyEquals(key, "wifi_mode")) { WiFiMode mode; if (ConfigManager::parseWifiMode(val, mode)) cfg.wifiMode = mode; return true; }
+  if (keyEquals(key, "wifi_mode")) { WiFiMode mode;if(!ConfigManager::parseWifiMode(val,mode))return false;cfg.wifiMode=mode;return true; }
   if (keyEquals(key, "wifi_enabled_default")) {bool b; if (ConfigManager::parseBool(String(val), b)) cfg.wifiEnabledDefault = b; return true;  }
   if (keyEquals(key, "wifi_auto_time_on_rtc_invalid")) {bool b; if (ConfigManager::parseBool(String(val), b)) cfg.wifiAutoTimeOnRtcInvalid = b; return true;  }
   if (keyEquals(key, "wifi_ap_ssid")) { copyStrBounded(val, cfg.wifiApSsid, sizeof(cfg.wifiApSsid)); return true; }
@@ -1201,7 +1412,7 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
   if (!strncasecmp(key, "wifi", 4) && isdigit((unsigned char)key[4])) {
     const char* p = key + 4; char* endp = nullptr;
     long idx = strtol(p, &endp, 10);
-    if (idx < 0 || idx > 4 || !endp || *endp != '.') return true;
+    if (idx < 0 || idx > 4 || !endp || *endp != '.') return false;
     const char* sub = endp + 1;
 
     // convenience
@@ -1217,8 +1428,8 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
     }
     if (!strcasecmp(sub, "bssid")) {
       uint8_t mac[6];
-      if (parseMac(val, mac)) { memcpy(w.bssid, mac, 6); w.bssidSet = true; }
-      else { w.bssidSet = false; memset(w.bssid, 0, 6); }
+      if (strlen(val)==17 && parseMac(val, mac)) { memcpy(w.bssid, mac, 6); w.bssidSet = true; }
+      else {w.bssidSet=false;memset(w.bssid,0,6);if(*val)return false;}
       return true;
     }
     if (!strcasecmp(sub, "hidden")) {
@@ -1236,8 +1447,8 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
     if (!strcasecmp(sub, "gateway")) { setIPv4OrZero_(val, w.gateway); return true; }
     if (!strcasecmp(sub, "subnet"))  { setIPv4OrZero_(val, w.subnet);  return true; }
     if (!strcasecmp(sub, "dns1"))    { setIPv4OrZero_(val, w.dns1);    return true; }
-    if (!strcasecmp(sub, "dns2"))    { return true; }
-    return true;
+    if (!strcasecmp(sub, "dns2"))    { return !val[0] || !strcmp(val,"0.0.0.0"); }
+    return false;
   }
 
 
@@ -1249,7 +1460,7 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
     else {
       if (!strcasecmp(val,"serial")) cfg.uiTarget=1;
       else if (!strcasecmp(val,"oled")) cfg.uiTarget=2;
-      else if (!strcasecmp(val,"both")) cfg.uiTarget=3;
+      else if (!strcasecmp(val,"both")) cfg.uiTarget=3;else return false;
     }
     return true;
   }
@@ -1261,7 +1472,7 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
     OledLoggingPolicy policy;
     if (ConfigManager::parseOledLoggingPolicy(val, policy)) {
       cfg.oledLoggingPolicy = policy;
-    }
+    } else return false;
     return true;
   }
 
@@ -1322,10 +1533,18 @@ bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
 
   //
 
-  return true;
+  return false; // Unmapped globals require explicit repair before JSON migration.
 }
 
+bool ConfigManager::loadLegacyAfterStorageReturn(LoggerConfig& cfg) {
+  if(!profileChangePending())return false;
+  s_cfg.recordingProfileId[0]=s_cfg.recordingProfileName[0]=s_profileRevision[0]=s_configurationProblem[0]=0;
+  initializeDefaults(cfg);
+  const bool loaded=load(cfg);g_cfg=s_cfg;
+  return loaded;
+}
 bool ConfigManager::load(LoggerConfig& cfg) {
+  if (usesProfileDocument()) return false;
   if (!reserveParamStores_()) return false;
   CFG_LOGI("Load: starting\n");
 
@@ -1334,20 +1553,28 @@ bool ConfigManager::load(LoggerConfig& cfg) {
     g_bindingDefs[i] = ButtonBindingDef{};
   }
 
-  // ---- Read whole config file into memory via StorageManager ----
-  String content;
-  if (!loadConfigText_(content)) {
-    applyDefaultButtonBindings_(cfg);
-    s_cfg = cfg;
-    g_cfg = s_cfg;
-    CFG_LOGW("Load: config unavailable; using compiled defaults (%u button bindings)\n",
-             (unsigned)cfg.buttonBindingCount);
-    return false;
+#if defined(ARDUINO_ARCH_ESP32)
+  RecordingProfiles::CardCommitStorage storage;
+  auto legacy=storage.read(g_cfgName);
+  if(!legacy) {
+    const char* leaf=strrchr(g_cfgName,'/');leaf=leaf?leaf+1:g_cfgName;
+    if(!strcasecmp(leaf,"loggercfg") || !strcasecmp(leaf,"loggercfg.txt")) {
+      char rootPath[32];snprintf(rootPath,sizeof rootPath,"/%s",leaf);legacy=storage.read(rootPath);
+      if(legacy)copyStrBounded(rootPath,g_cfgName,sizeof g_cfgName);
+    }
   }
-
+  if(!legacy || !RecordingProfiles::contentRevision(*legacy,s_legacyRevision)) {
+    setConfigurationProblem("Legacy configuration missing, oversized or unreadable; restore the SD configuration");return false;
+  }
+  s_legacyReviewPending=true;s_legacyExplicitPolicy=false;
+#else
+  String content;
+  if(!loadConfigText_(content)) {applyDefaultButtonBindings_(cfg);s_cfg=cfg;g_cfg=s_cfg;return false;}
 #if BODAQS_PRODUCTION_RECORDING
   s_migration.inspect(content.c_str(),true);
 #endif
+#endif
+  s_legacyLoading=true;s_legacyInvalid=false;
   // ---- Reset parser scratch state ----
   g_specCount     = 0;
   g_expectedCount = 0;
@@ -1358,14 +1585,23 @@ bool ConfigManager::load(LoggerConfig& cfg) {
   // Reset scratch ParamStores and make each scratch spec's ParamPack point at its store
   for (uint8_t i = 0; i < MAX_SENSORS; ++i) {
     g_stores[i].clear();
-    g_typeTokens[i]="";
-    g_cals[i]=Calibration{};
-    g_calAllowed[i]=0xFF;
+    g_metadata[i].typeToken="";
+    g_metadata[i].calibration=Calibration{};
+    g_metadata[i].allowedCalibration=0xFF;
     g_specs[i].params.bind(&g_stores[i]);
+    g_specs[i].metadata = &g_metadata[i];
   }
 
-  // ---- Parse the file line-by-line from the String ----
   char line[256];
+#if defined(ARDUINO_ARCH_ESP32)
+  RecordingProfiles::LegacyLines lines(*legacy);bool oversized=false;
+  while(lines.next(line,sizeof line,oversized)) {
+    if(oversized || !parseLine(line,cfg))s_legacyInvalid=true;
+  }
+  if(!lines.good())s_legacyInvalid=true;
+  legacy->finishReading();legacy.reset();
+#else
+  // ---- Parse the file line-by-line from the String ----
   int  pos = 0;
   const int lenContent = content.length();
 
@@ -1373,7 +1609,7 @@ bool ConfigManager::load(LoggerConfig& cfg) {
     int next = content.indexOf('\n', pos);
     if (next < 0) next = lenContent;
     int lineLen = next - pos;
-    if (lineLen >= (int)sizeof(line)) lineLen = sizeof(line) - 1;
+    if (lineLen >= (int)sizeof(line)) {s_legacyInvalid=true;lineLen=sizeof(line)-1;}
 
     // Copy substring into line buffer
     content.substring(pos, pos + lineLen).toCharArray(line, sizeof(line));
@@ -1384,10 +1620,14 @@ bool ConfigManager::load(LoggerConfig& cfg) {
     if (n && line[n - 1] == '\r') line[n - 1] = '\0';
 
     // parseLine fills g_specs/g_stores, updates g_specCount/g_expectedCount, etc.
-    parseLine(line, cfg);
+    if(!parseLine(line,cfg))s_legacyInvalid=true;
 
     pos = next + 1;
   }
+
+#endif
+  s_legacyLoading=false;
+  if(s_legacyInvalid)setConfigurationProblem("Legacy configuration contains malformed, unmapped or oversized fields; repair it before migration");
 
   // If the file implied more sensors (e.g., late name-only lines), materialize them
   const uint8_t need = (g_expectedCount > g_specCount) ? g_expectedCount : g_specCount;
@@ -1402,6 +1642,7 @@ bool ConfigManager::load(LoggerConfig& cfg) {
   // Safety: rebind the scratch ParamPacks to their stores (in case ensureSpec touched them)
   for (uint8_t i = 0; i < g_specCount; ++i) {
     g_specs[i].params.bind(&g_stores[i]);
+    g_specs[i].metadata = &g_metadata[i];
   }
 
   // ------------------------------
@@ -1410,18 +1651,14 @@ bool ConfigManager::load(LoggerConfig& cfg) {
   cfg.sensorN = (g_specCount <= MAX_SENSORS) ? g_specCount : MAX_SENSORS;
   for (uint8_t i = 0; i < cfg.sensorN; ++i) {
     cfg.sensors[i] = g_specs[i];
-    // NOTE: We do NOT bind cfg.sensors[i].params here.
-    // Accessors bind on output so returned copies point at the active store:
-    //   bool LoggerConfig::getSensorSpec(i, out) const {
-    //     out = sensors[i];
-    //     out.params.bind(&g_stores[i]);
-    //     return true;
-    //   }
+    // The scratch spec already points to its active store. Accessors preserve
+    // this binding so independently owned configuration copies also work.
   }
 
   // Rebind ParamPacks just to be safe
   for (uint8_t i = 0; i < g_specCount; ++i) {
     g_specs[i].params.bind(&g_stores[i]);
+    g_specs[i].metadata = &g_metadata[i];
   }
 
   // ---- Normalize AP Wi-Fi settings ----
@@ -1516,7 +1753,7 @@ bool ConfigManager::reload() {
 }
 
 bool ConfigManager::save(const LoggerConfig& cfg) {
-  if (!paramStoresReady_()) return false;
+  if (!paramStoresReady_() || usesProfileDocument() || s_configurationProblem[0] || cfg.sensorCount() > MAX_SENSORS) return false;
   if(SensorConfigEdit::applicationPending()) return false;
 #if BODAQS_PRODUCTION_RECORDING
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
@@ -1525,6 +1762,8 @@ bool ConfigManager::save(const LoggerConfig& cfg) {
   if(cfg.logFormat!=LogFormat::BodaqsMultiStreamBinary) return false;
 #endif
   CFG_LOGI("save: starting\n");
+  auto metadata = prepareMetadata_(cfg);
+  if (!metadata) return false;
 
   String out;
   out.reserve(4096);
@@ -1713,12 +1952,14 @@ auto kv_indexed_i = [&](const char* prefix, unsigned idx, const char* key, int v
   for (uint8_t i = 0; i < n; ++i) {
     const SensorSpec& sp = cfg.sensors[i];
 
-    String typeKey = sp.type == SensorType::Unknown ? sensorTypeKey(i) : typeKeyForSave(sp.type);
+    String typeKey = sp.type == SensorType::Unknown
+        ? (sp.metadata ? sp.metadata->typeToken : sensorTypeKey(i)) : typeKeyForSave(sp.type);
     kv_indexed("sensor", i, "type", typeKey.c_str());
     kv_indexed("sensor", i, "name",  NZ(sp.name));
     kv_indexed_bool("sensor", i, "muted", sp.mutedDefault);
 
-    const Calibration& captured=g_cals[i];
+    const SensorConfigMetadata& metadata = sp.metadata ? *sp.metadata : g_metadata[i];
+    const Calibration& captured=metadata.calibration;
     kv_indexed_bool("sensor",i,"cal_enabled",captured.enabled);
     kv_indexed_i("sensor",i,"cal_mode",static_cast<int>(captured.mode));
     char calibrationNumber[32];
@@ -1730,13 +1971,13 @@ auto kv_indexed_i = [&](const char* prefix, unsigned idx, const char* key, int v
     kv_indexed_i("sensor",i,"capture_n",captured.capture_n);
     snprintf(calibrationNumber,sizeof(calibrationNumber),"%llu",static_cast<unsigned long long>(captured.ts_epoch_ms));
     kv_indexed("sensor",i,"ts_epoch_ms",calibrationNumber);
-    if(g_calAllowed[i]!=0xFF) kv_indexed("sensor",i,"cal_allowed",calMaskToStr(g_calAllowed[i]).c_str());
+    if(metadata.allowedCalibration!=0xFF) kv_indexed("sensor",i,"cal_allowed",calMaskToStr(metadata.allowedCalibration).c_str());
 
-    const ParamStore& st = g_stores[i];
+    const ParamPack& st = sp.params;
     for (uint8_t k = 0; k < st.size(); ++k) {
       const char* key = st.keyAt(k);
       const char* value = st.valueAt(k);
-      if (!shouldPersistSensorKey_(i, key)) continue;
+      if (!shouldPersistSensorKey_(st, key)) continue;
       // Keys/vals are char*; make them null-safe
       out += "sensor"; out += String(i); out += ".";
       out += NZ(key);
@@ -1756,9 +1997,9 @@ auto kv_indexed_i = [&](const char* prefix, unsigned idx, const char* key, int v
     return false;
   }
 
-  s_cfg = cfg;
-  g_cfg = s_cfg;
-  for (uint8_t i = 0; i < g_specCount; ++i) g_specs[i].mutedDefault = cfg.sensors[i].mutedDefault;
+  // A saved candidate may own its parameter backing. Publish value copies and
+  // rebind the runtime views before the candidate can leave scope.
+  publishConfiguration_(cfg, std::move(metadata));
   return true;
 }
 
@@ -1884,7 +2125,7 @@ bool ConfigManager::loadCalibration(const char* sensorName, Calibration& out) {
   if (!sensorName || !*sensorName) return false;
   int8_t idx = ConfigManager::findSensorByName(sensorName);
   if (idx < 0) return false;
-  out = g_cals[(uint8_t)idx];
+  out = g_metadata[(uint8_t)idx].calibration;
   return true;
 }
 
@@ -1926,6 +2167,7 @@ bool ConfigManager::saveSensorParamByName(const char* sensorName, const char* ke
 
 
 bool ConfigManager::saveSensorParamByIndex(uint8_t index, const char* key, const String& value) {
+  if (usesProfileDocument() || s_configurationProblem[0]) return false;
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
   if (!key || !*key) return false;
   if (index >= g_specCount) return false;
@@ -1955,6 +2197,10 @@ bool ConfigManager::saveSensorParamByIndex(uint8_t index, const char* key, const
 
 
 bool ConfigManager::saveCalibration(const char* sensorName, const Calibration& cal) {
+#if defined(ARDUINO_ARCH_ESP32)
+  if(usesProfileDocument()) {const auto index=findSensorByName(sensorName);return index>=0 && RecordingProfiles::saveSharedCalibration(index,cal);}
+#endif
+  if (usesProfileDocument() || s_configurationProblem[0]) return false;
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
   if (!sensorName || !*sensorName) return false;
 
@@ -1988,7 +2234,7 @@ bool ConfigManager::saveCalibration(const char* sensorName, const Calibration& c
   if (!StorageManager_saveTextFile(g_cfgName, content)) return false;
 
   // Update in-memory cache
-  g_cals[(uint8_t)idx] = cal;
+  g_metadata[(uint8_t)idx].calibration = cal;
   return true;
 }
 
@@ -2024,7 +2270,7 @@ void ConfigManager::printCalibration(int8_t sensorIndex) {
   const uint8_t idx = (uint8_t)sensorIndex;
 
   // Directly use the TU-local cache; no externs here
-  const Calibration& c = g_cals[idx];
+  const Calibration& c = g_metadata[idx].calibration;
 
   LOGI("sensor%u.calibration {\n", idx);
   LOGI("  enabled        = %s\n", c.enabled ? "1" : "0");
@@ -2046,7 +2292,7 @@ void ConfigManager::printCalibration(int8_t sensorIndex) {
 
   // --- Mode visibility ---
   CalModeMask typeMask  = typeSupportedMask(g_specs[idx].type);
-  CalModeMask allowMask = g_calAllowed[idx];
+  CalModeMask allowMask = g_metadata[idx].allowedCalibration;
   if (allowMask == 0xFF) allowMask = typeMask;
   CalModeMask resolvedMask = (typeMask & allowMask);
 
@@ -2072,19 +2318,19 @@ void ConfigManager::printAllCalibrations() {
 
 CalModeMask ConfigManager::calAllowedMaskByIndex(uint8_t index) {
   if (index >= MAX_SENSORS) return 0xFF;  // inherit
-  return g_calAllowed[index];
+  return g_metadata[index].allowedCalibration;
 }
 
 CalModeMask ConfigManager::calAllowedMaskByName(const char* sensorName) {
   if (!sensorName || !*sensorName) return 0xFF;  // inherit
   int8_t idx = ConfigManager::findSensorByName(sensorName);
   if (idx < 0) return 0xFF;                      // inherit
-  return g_calAllowed[(uint8_t)idx];
+  return g_metadata[(uint8_t)idx].allowedCalibration;
 }
 
 bool ConfigManager::loadCalibrationByIndex(uint8_t index, Calibration& out) {
   if (index >= g_specCount) return false;
-  out = g_cals[index];
+  out = g_metadata[index].calibration;
   return true;
 }
 bool ConfigManager::saveCalibrationByIndex(uint8_t index, const Calibration& cal) {
@@ -2094,17 +2340,19 @@ bool ConfigManager::saveCalibrationByIndex(uint8_t index, const Calibration& cal
 }
 CalMode ConfigManager::loadCalModeByIndex(uint8_t index) {
   if (index >= g_specCount) return CalMode::NONE;
-  return g_cals[index].mode;
+  return g_metadata[index].calibration.mode;
 }
 void ConfigManager::setCalAllowedByIndex(uint8_t index, CalModeMask m) {
+  if (usesProfileDocument() || s_configurationProblem[0]) return;
   if (LoggingManager::configurationLocked() || migrationPending()) return;
   if (index >= MAX_SENSORS) return;
-  g_calAllowed[index] = m;
+  g_metadata[index].allowedCalibration = m;
   // Optionally write-through to file here by upserting sensorN.cal_allowed line
   // using the same String-file "upsert" helper you already have.
 }
 
 bool ConfigManager::setSensorHeaderByIndex(uint8_t index, const SensorSpec& sp) {
+  if (usesProfileDocument() || s_configurationProblem[0]) return false;
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
   if (index >= g_specCount) return false;
   g_specs[index].type = sp.type;
@@ -2115,49 +2363,23 @@ bool ConfigManager::setSensorHeaderByIndex(uint8_t index, const SensorSpec& sp) 
 }
 
 bool ConfigManager::appendSensor(SensorType type, const char* name) {
+  if (usesProfileDocument() || s_configurationProblem[0]) return false;
   if (!paramStoresReady_()) return false;
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
   if (g_specCount >= MAX_SENSORS) return false;
   if (!SensorRegistry::lookup(type)) return false;
 
   const uint8_t idx = g_specCount;
-  SensorSpec& sp = g_specs[idx];
-  memset(&sp, 0, sizeof(sp));
-  sp.type = type;
-  sp.mutedDefault = false;
-  copyStrBounded((name && *name) ? name : "sensor", sp.name, sizeof(sp.name));
-  seedParamDefaults_(type, g_stores[idx]);
-  g_typeTokens[idx]="";
-  sp.params.bind(&g_stores[idx]);
-  g_cals[idx] = Calibration{};
-  g_calAllowed[idx] = 0xFF;
+  initializeSensor_(g_specs[idx], g_stores[idx], g_metadata[idx], type, name);
   g_specCount = idx + 1;
   syncConfigSensorsFromStores_();
   return true;
 }
 
 bool ConfigManager::deleteSensorByIndex(uint8_t index) {
+  if (usesProfileDocument() || s_configurationProblem[0]) return false;
   if (LoggingManager::configurationLocked() || migrationPending()) return false;
-  if (index >= g_specCount) return false;
-
-  for (uint8_t i = index; i + 1 < g_specCount; ++i) {
-    g_specs[i] = g_specs[i + 1];
-    g_stores[i] = g_stores[i + 1];
-    g_typeTokens[i] = g_typeTokens[i + 1];
-    g_cals[i] = g_cals[i + 1];
-    g_calAllowed[i] = g_calAllowed[i + 1];
-    g_specs[i].params.bind(&g_stores[i]);
-  }
-
-  --g_specCount;
-  if (g_specCount < MAX_SENSORS) {
-    g_specs[g_specCount] = SensorSpec{};
-    g_stores[g_specCount].clear();
-    g_typeTokens[g_specCount]="";
-    g_specs[g_specCount].params.bind(&g_stores[g_specCount]);
-    g_cals[g_specCount] = Calibration{};
-    g_calAllowed[g_specCount] = 0xFF;
-  }
+  if (!eraseSensor_(g_specs, g_stores, g_metadata.data(), g_specCount, index)) return false;
 
   syncConfigSensorsFromStores_();
   return true;
@@ -2200,14 +2422,58 @@ void ConfigManager::debugDumpConfigFile() {
 
 
 //LoggerConfig methods
+OwnedLoggerConfig::OwnedLoggerConfig(const LoggerConfig& source) {
+  copyFrom_(source);
+}
+
+OwnedLoggerConfig::OwnedLoggerConfig(const OwnedLoggerConfig& source) {
+  copyFrom_(source.config_);
+  complete_ = complete_ && source.complete_;
+}
+
+OwnedLoggerConfig& OwnedLoggerConfig::operator=(const OwnedLoggerConfig& source) {
+  if (this != &source) {
+    copyFrom_(source.config_);
+    complete_ = complete_ && source.complete_;
+  }
+  return *this;
+}
+
+void OwnedLoggerConfig::copyFrom_(const LoggerConfig& source) {
+  complete_ = true;
+  config_ = source;
+  for (uint8_t i = 0; i < MAX_SENSORS; ++i) {
+    if (i < source.sensorCount()) source.sensors[i].params.copyTo(stores_[i]);
+    else stores_[i].clear();
+    config_.sensors[i].params.bind(&stores_[i]);
+    metadata_[i] = i < source.sensorCount() && source.sensors[i].metadata
+        ? *source.sensors[i].metadata : SensorConfigMetadata{};
+    if (i < source.sensorCount() && source.sensors[i].metadata &&
+        (metadata_[i].stableId != source.sensors[i].metadata->stableId ||
+         metadata_[i].typeToken != source.sensors[i].metadata->typeToken)) complete_ = false;
+    config_.sensors[i].metadata = &metadata_[i];
+  }
+}
+
+bool OwnedLoggerConfig::appendSensor(SensorType type, const char* name) {
+  if (config_.sensorN >= MAX_SENSORS || !SensorRegistry::lookup(type)) return false;
+  const uint8_t index = config_.sensorN;
+  initializeSensor_(config_.sensors[index], stores_[index], metadata_[index], type, name);
+  ++config_.sensorN;
+  return true;
+}
+
+bool OwnedLoggerConfig::deleteSensor(uint8_t index) {
+  return eraseSensor_(config_.sensors, stores_, metadata_, config_.sensorN, index);
+}
+
 uint8_t LoggerConfig::sensorCount() const {
    return sensorN; 
 }
 
 bool LoggerConfig::getSensorSpec(uint8_t i, SensorSpec& out) const {
-  if (!paramStoresReady_() || i >= MAX_SENSORS || i >= sensorN) return false;
+  if (i >= MAX_SENSORS || i >= sensorN) return false;
   out = sensors[i];
-  out.params.bind(&g_stores[i]);   // make the copy's ParamPack view the correct store
   return true;
 }
 
@@ -2221,6 +2487,7 @@ int8_t LoggerConfig::findSensorByName(const char* name) const {
 
 // No whole-config String or shared-store pointer identity is used in revisions.
 String ConfigManager::revision() {
+  if (usesProfileDocument() && s_profileRevision[0]) return s_profileRevision;
   const LoggerConfig& cfg = get();
   uint64_t hash = 14695981039346656037ULL;
   auto bytes = [&](const void* data, size_t length) {

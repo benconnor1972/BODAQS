@@ -82,6 +82,7 @@ public:
       uint16_t streamId,
       BdqV2StreamDescriptor& out) override;
   bool usesBdqV2NativeStream() const override { return true; }
+  bool recordingSourceFailed() const override {return acquisition_.terminalFault();}
   bool supportsImuOrientationCalibration() const override { return true; }
   bool captureImuOrientation(
       ImuInstallationPlane plane,
@@ -96,7 +97,7 @@ public:
 
   static bool validateSpec(const SensorSpec& spec, char* error, size_t errorCapacity);
   static const ParamDef* paramDefs(size_t& count);
-  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault);
+  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure = nullptr);
 
 private:
   static bool loadParams_(Params& out, const char* instanceName, const ParamPack& params);

@@ -206,6 +206,14 @@ bool writeResponseChunk(WebServer& srv, const void* data, size_t len) {
   return writeClientChunk_(client, static_cast<const uint8_t*>(data), len);
 }
 
+void abortResponse(WebServer& srv) {
+  WiFiClient client=srv.client();
+  // stop() retires only this copy on the pinned SDK; shutdown affects the
+  // socket still held by WebServer without closing its listening socket.
+  if(client.fd()>=0)shutdown(client.fd(),SHUT_RDWR);
+  client.stop();
+}
+
 bool sendText(WebServer& srv,
               int statusCode,
               const String& contentType,

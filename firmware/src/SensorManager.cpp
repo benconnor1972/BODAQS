@@ -1,3 +1,6 @@
+#include "SensorCaptureChoice.h"
+#include "CalibrationActivity.h"
+#include "ImuInstallationLock.h"
 #include "RecordingFeatures.h"
 #include "SensorManager.h"
 #include "SensorConfigEdit.h"
@@ -290,6 +293,44 @@ static CalMask parseCalMaskCSV(const char* csv) {
 }
 
 namespace SensorManager {
+namespace {int calibrationIndex=-1;bool calibrationWasMuted=false;CalibrationOwner calibrationOwner=CalibrationOwner::Device;}
+bool beginTemporaryCalibration(uint8_t index,char* error,size_t capacity,CalibrationOwner owner) {
+  const auto fail=[&](const char* message){if(error && capacity)snprintf(error,capacity,"%s",message);return false;};
+  if(calibrationIndex>=0)return fail("Another calibration already owns acquisition");
+  if(!ConfigManager::idleForStorageChanges() || ConfigManager::configurationBlocker().length())return fail("Configuration is locked");
+  const auto& config=ConfigManager::get();SensorSpec spec;
+  if(!config.getSensorSpec(index,spec) || !SensorCapture::resolve(spec).supported)return fail("Sensor capture settings are unsupported");
+  const auto assignment=sensorAssignment(spec,board::gBoard);
+  if(assignment.provider.kind==SensorProviderKind::CanNode) {
+    if(!CalibrationActivity::begin(index))return fail("Another calibration owns acquisition");
+    calibrationIndex=index;calibrationOwner=owner;calibrationWasMuted=spec.mutedDefault;CanMasterManager::scheduleConfigurationReconciliation();return true;
+  }
+  Sensor* sensor=getConfiguredSensor(index);if(!sensor)return fail("Sensor is unavailable");
+  std::unique_ptr<LoggerConfig> temporary(new(std::nothrow) LoggerConfig(config));if(!temporary)return fail("Calibration configuration memory unavailable");
+  temporary->sensors[index].mutedDefault=false;
+  (void)AnalogInputManager::configureFromConfig(*temporary,config.sampleRateHz);
+  calibrationWasMuted=sensor->muted();sensor->setMuted(false);sensor->begin();
+  const auto choice=SensorCapture::resolve(spec);
+  if(!sensor->observeLoggingReadiness(config,choice.rateHz?choice.rateHz:config.sampleRateHz,error,capacity)) {
+    sensor->setMuted(calibrationWasMuted);(void)AnalogInputManager::configureFromConfig(config,config.sampleRateHz);return false;
+  }
+  if(!CalibrationActivity::begin(index)) {sensor->setMuted(calibrationWasMuted);return fail("Another calibration owns acquisition");}
+  calibrationIndex=index;calibrationOwner=owner;return true;
+}
+bool endTemporaryCalibration(CalibrationOwner owner) {
+  if(calibrationIndex<0 || calibrationOwner!=owner)return true;
+  if(ImuInstallation::captureBusy.load())return false;
+  const auto index=uint8_t(calibrationIndex);Sensor* sensor=getConfiguredSensor(index);
+  if(sensor) {
+    if(sensor->currentCalPhase()!=CalPhase::IDLE)(void)sensor->finishCalibration(false);
+    if(calibrationWasMuted && !sensor->shutdown())return false;
+    sensor->setMuted(calibrationWasMuted);
+  }
+  CalibrationActivity::end(index);calibrationIndex=-1;
+  const auto& config=ConfigManager::get();(void)AnalogInputManager::configureFromConfig(config,config.sampleRateHz);
+  CanMasterManager::scheduleConfigurationReconciliation();return true;
+}
+
 
 void begin(const LoggerConfig* cfg) {
   s_cfg = cfg;
@@ -312,12 +353,12 @@ void registerSensor(Sensor* s) {
   s_list[idx] = s;
 }
 
-void buildSensorsFromConfig(const LoggerConfig& cfg) {
+bool buildSensorsFromConfig(const LoggerConfig& cfg, char* error, size_t errorCapacity) {
   SENS_LOGI("Starting buildSensorsFromConfig\n");
   const uint8_t n = cfg.sensorCount();
   if (n == 0) {
     UI::status("No sensors");
-    return;
+    return true;
   }
 
   for (uint8_t i = 0; i < n; ++i) {
@@ -380,7 +421,12 @@ void buildSensorsFromConfig(const LoggerConfig& cfg) {
     }
 
     // Create via registry factory — IMPORTANT: respect muted default from config
-    Sensor* s = ti->create(sp.name, sp.params, sp.mutedDefault);
+    SensorCreationFailure failure = SensorCreationFailure::None;
+    Sensor* s = ti->create(sp.name, sp.params, sp.mutedDefault, &failure);
+    if (failure == SensorCreationFailure::Allocation) {
+      if (error && errorCapacity) snprintf(error, errorCapacity, "Sensor allocation failed for '%s'", sp.name);
+      return false;
+    }
     if (!s) {
       SENS_LOGE("create failed for '%s' (type %u)\n",
                 sp.name, (unsigned)sp.type);
@@ -477,6 +523,7 @@ void buildSensorsFromConfig(const LoggerConfig& cfg) {
               sp.name, (int)supported, (int)allowed, (int)finalMask);
     #endif
   }
+  return true;
 }
 
 void finalizeBegin() {
@@ -524,7 +571,7 @@ bool shutdownSensors(char* error, size_t errorCapacity) {
 bool rebuildFromConfig(const LoggerConfig& cfg, char* error, size_t errorCapacity) {
   if (!shutdownSensors(error, errorCapacity)) return false;
   s_cfg = &cfg;
-  buildSensorsFromConfig(cfg);
+  if (!buildSensorsFromConfig(cfg, error, errorCapacity)) return false;
   finalizeBegin();
   discoverHardware(DiscoveryReason::ConfigurationChanged);
   return true;
@@ -905,9 +952,16 @@ bool validateLoggingStart(
     Sensor* sensor = s_list[i];
     if (!participates_(i)) continue;
     char sensorError[128] = {0};
-    if (!sensor->prepareLoggingStart(cfg, effectiveRateHz,
+    uint16_t captureRate = effectiveRateHz;
+    bool supportedCapture = true;
+    if (cfg.recordingProfileId[0]) {
+      const auto choice = SensorCapture::resolve(cfg.sensors[i]);
+      supportedCapture = choice.supported;
+      if (choice.rateHz) captureRate = choice.rateHz;
+    }
+    if (!supportedCapture || !sensor->prepareLoggingStart(cfg, captureRate,
                                      sensorError, sizeof(sensorError)) ||
-        !sensor->validateLoggingStart(cfg, effectiveRateHz,
+        !sensor->validateLoggingStart(cfg, captureRate,
                                       sensorError, sizeof(sensorError))) {
       SENS_LOGW("excluding sensor '%s' from session: %s\n", sensor->name(),
                 sensorError[0] ? sensorError : "start validation failed");
@@ -972,6 +1026,7 @@ bool onLoggingStart(char* error, size_t errorCapacity) {
     // Remember the attempted start so a partially started sensor is stopped
     // on failure. Muted sensors must not probe or acquire at log start.
     s_loggingStarted[i] = true;
+    s->resetRecordingFailure();
     if (!s->startLoggingSession(error, errorCapacity)) {
       SENS_LOGW("excluding sensor '%s': session start failed\n", s->name());
       s_sessionParticipating[i] = false;
@@ -988,27 +1043,29 @@ bool onLoggingStart(char* error, size_t errorCapacity) {
 #endif
 #if BODAQS_PRODUCTION_RECORDING
   LocalAnalogRecordingPlan plan;
-  if (!s_cfg || !plan.configure(s_cfg->sampleRateHz)) return false;
+  if (!s_cfg || !(s_cfg->recordingProfileId[0] ? plan.configureIndependent() : plan.configure(s_cfg->sampleRateHz))) return false;
   for (uint8_t index = 0; index < MAX_SENSORS; ++index) {
     if (!participates_(index)) continue;
     const bool stringAnalog=s_liveType[index]==SensorType::AS5600StringPotAnalog;
-    if(s_list[index]->usesBdqV2NativeStream() && !stringAnalog) continue;
+    if(s_list[index]->usesBdqV2NativeStream() && !stringAnalog && s_liveType[index] != SensorType::AnalogPot) continue;
     if (s_liveType[index] != SensorType::AnalogPot && !stringAnalog) {
       if (error && errorCapacity) snprintf(error, errorCapacity, "count-first adapter unavailable for %s", s_list[index]->name());
       return false;
     }
     const auto& input = s_liveAssignment[index];
+    const bool profile = s_cfg->recordingProfileId[0] != 0;
+    const uint16_t rate = profile ? SensorCapture::resolve(s_cfg->sensors[index]).rateHz : s_cfg->sampleRateHz;
     const bool added = input.provider.kind == SensorProviderKind::Local &&
         (input.kind == SensorAssignment::Kind::ExternalAdc
-          ? (input.negativeInput == -1 && plan.addExternal(index, input.bus, input.input,!stringAnalog))
-          : input.kind == SensorAssignment::Kind::Gpio && plan.addGpio(index, input.input,!stringAnalog));
+          ? (input.negativeInput == -1 && plan.addExternal(index, input.bus, input.input,!stringAnalog && !profile,rate))
+          : input.kind == SensorAssignment::Kind::Gpio && plan.addGpio(index, input.input,!stringAnalog && !profile,rate));
     if (!added) {
       if (error && errorCapacity) snprintf(error, errorCapacity, "invalid analog acquisition plan for %s", s_list[index]->name());
       return false;
     }
   }
-  const auto publish=[](uint8_t index,int32_t counts,uint32_t tick,uint16_t status,uint32_t sequence) {
-    if(index<MAX_SENSORS && s_list[index]) s_list[index]->publishAcquisitionCounts(counts,tick,status,sequence);
+  const auto publish=[](uint8_t index,int32_t counts,uint64_t tick,uint16_t status,uint32_t sequence,uint64_t startedUs) {
+    if(index<MAX_SENSORS && s_list[index]) s_list[index]->publishAcquisitionCounts(counts,tick,status,sequence,startedUs);
   };
   if (!AnalogInputManager::setRecordingPlan(plan,publish)) {
     if (error && errorCapacity) snprintf(error, errorCapacity, "analog acquisition plan unavailable");
@@ -1065,6 +1122,15 @@ uint8_t sessionExcludedCount() {
   for (bool value : excluded) if (value) ++count;
   return count;
 }
+uint32_t sessionSourceFailureMask() {
+  uint32_t failed=0;
+  for(uint8_t index=0;index<MAX_SENSORS && index<32;++index)
+    if(participates_(index) && s_list[index]->recordingSourceFailed())failed|=uint32_t{1}<<index;
+#if BODAQS_PRODUCTION_RECORDING
+  failed|=AnalogInputManager::failedRecordingSources();
+#endif
+  return failed&sessionParticipantMask();
+}
 
 size_t pendingLoggingRows() {
   size_t pending = 0;
@@ -1108,11 +1174,11 @@ bool setMuted(uint8_t index, bool muted) {
   if (!ConfigManager::configurationMutable()) return false;
   SensorConfigEdit edit;
   if (!edit.ready()) return false;
-  LoggerConfig updated = ConfigManager::get();
-  if (index >= updated.sensorCount()) return false;
-  updated.sensors[index].mutedDefault = muted;
+  LoggerConfig* updated = edit.candidate();
+  if (!updated || index >= updated->sensorCount()) return false;
+  updated->sensors[index].mutedDefault = muted;
   char error[160] = {};
-  return edit.commit(updated, error, sizeof(error)) == SensorConfigEdit::Result::Applied;
+  return edit.commit(*updated, error, sizeof(error)) == SensorConfigEdit::Result::Applied;
 }
 
 bool gpsStatus(SensorGpsStatus& out) {
@@ -1483,6 +1549,15 @@ uint16_t describeBdqV2Streams(
     if (!sensor->describeBdqV2Stream(
             static_cast<uint16_t>(nextStreamId), descriptor)) {
       continue;
+    }
+    descriptor.configuredSensorIndex = sensorSlot;
+    if (s_cfg && s_cfg->recordingProfileId[0]) {
+      for (uint8_t i = 0; i < s_cfg->sensorCount(); ++i) {
+        const auto& spec = s_cfg->sensors[i];
+        if (strcasecmp(spec.name, sensor->name()) || !spec.metadata || !spec.metadata->stableId.length()) continue;
+        snprintf(descriptor.sensorId, sizeof(descriptor.sensorId), "%s", spec.metadata->stableId.c_str());
+        break;
+      }
     }
     if (out && written < maxOut) out[written++] = descriptor;
     ++total;

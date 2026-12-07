@@ -1,4 +1,5 @@
 #include "WebRevision.h"
+#include "ConfigManager.h"
 #include "CanImuCapture.h"
 #include "WebServer.h"
 #include <Arduino.h>
@@ -21,6 +22,7 @@ void respond(WebServer& server){
 void registerRoutes(WebServer& server){
   server.on("/api/imu/orientation",HTTP_GET,[&server](){respond(server);});
   server.on("/api/imu/orientation",HTTP_POST,[&server](){
+    if(ConfigManager::usesProfileDocument()) {server.send(426,"text/plain","Use profile-aware orientation API v2");return;}
     if (!WebRevision::matches(server)) return;
     uint8_t sensor;if(!index(server,sensor)){server.send(400,"text/plain","Invalid sensor id");return;}
     const String action=server.arg("action");char error[128]={};bool ok=false;

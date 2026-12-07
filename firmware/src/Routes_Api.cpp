@@ -1,3 +1,4 @@
+#include "ConfigurationView.h"
 #include "JsonHttpResponse.h"
 #include "ImuOrientation.h"
 #include "WebRequestBody.h"
@@ -16,6 +17,7 @@
 
 #include "ConfigManager.h"
 #include "ProductionConfigMigrationApply.h"
+#include "RecordingProfileDocument.h"
 #include "SensorConfigEdit.h"
 #include "Lsm6dso32xConfig.h"
 #include "DisplayManager.h"
@@ -56,7 +58,7 @@ static void addRecordingReadinessJson_(JsonObject target,const RecordingReadines
   target["invalid_mask"]=observation.invalid;target["can_prepare"]=decision.mayPrepare;
   target["resources_reserved"]=observation.reservation==RecordingAdmission::Reservation::Acquired;
   target["acquisition_ready"]=decision.mayRecord && LoggingManager::isRunning();
-  target["qualified"]=decision.qualified;target["unqualified_candidate"]=decision.candidate;
+  target["qualified"]=decision.qualified;target["diagnostic_only"]=decision.diagnosticOnly;target["unqualified_candidate"]=decision.candidate;
   target["qualification_profile"]=observation.profileId[0]?observation.profileId:nullptr;
   target["qualification_revision"]=observation.profileRevision;
   target["reason"]=RecordingReadiness::reason(observation);
@@ -866,6 +868,10 @@ static bool configEditLocked_() {
 }
 
 static bool rejectConfigEditLocked_(WebServer& srv) {
+  if (ConfigManager::usesProfileDocument()) {
+    sendError_(srv, 409, "configuration_api_upgrade_required", "Use the profile-aware configuration API and a compatible web bundle.");
+    return true;
+  }
   if (!WebRevision::matches(srv)) return true;
   if (!configEditLocked_()) return false;
   sendError_(srv, 423, "config_locked", "Configuration is locked while recording starts, runs, or stops, or upload mode is active. Stop recording, then retry. Nothing was changed.");
@@ -1023,6 +1029,7 @@ static String sensorInputLabel_(const SensorSpec& spec) {
 
 static void addSensorJson_(JsonObject obj, uint8_t index, const SensorSpec& sp, bool includeParams) {
   obj["index"] = index;
+  if (sp.metadata && sp.metadata->stableId.length()) obj["sensor_id"] = sp.metadata->stableId.c_str();
   obj["name"] = sp.name;
   obj["type"] = ConfigManager::sensorTypeKey(index);
   obj["type_label"] = SensorRegistry::typeLabel(sp.type);
@@ -1148,55 +1155,13 @@ static void addSensorJson_(JsonObject obj, uint8_t index, const SensorSpec& sp, 
   if (includeParams) addSensorParamsJson_(obj, sp);
 }
 
-static void addConfigGlobalsJson_(JsonObject obj, const LoggerConfig& cfg) {
-  obj["logger_name"] = cfg.loggerName;
-  obj["sample_rate_hz"] = cfg.sampleRateHz;
-  obj["recording_best_effort"] = cfg.recordingBestEffort;
-  obj["log_format"] = ConfigManager::logFormatKey(cfg.logFormat);
-  obj["omit_metadata"] = cfg.omitMetadata;
-  obj["timestamp_mode"] = cfg.timestampHuman ? "human" : "fast";
-  obj["tz"] = cfg.tz;
-  obj["auto_sleep_idle_ms"] = cfg.autoSleepIdleMs;
-  obj["wifi_idle_timeout_ms"] = cfg.wifiIdleTimeoutMs;
-  obj["wifi_mode"] = ConfigManager::wifiModeKey(cfg.wifiMode);
-  obj["wifi_enabled_default"] = cfg.wifiEnabledDefault;
-  obj["wifi_auto_time_on_rtc_invalid"] = cfg.wifiAutoTimeOnRtcInvalid;
-  obj["wifi_ap_ssid"] = cfg.wifiApSsid;
-  obj["ntp_servers"] = cfg.ntpServers;
-  obj["time_check_url"] = cfg.timeCheckUrl;
-  obj["oled_logging_policy"] =
-      ConfigManager::oledLoggingPolicyKey(cfg.oledLoggingPolicy);
-  obj["can_master_mode"] = ConfigManager::canMasterModeKey(cfg.canMasterMode);
-  obj["startup_log_to_sd"] = cfg.startupLogToSd;
-  obj["debounce_ms"] = cfg.debounceMs;
-  obj["log_level"] = cfg.logLevelOverride == 0xFF ? -1 : cfg.logLevelOverride;
-  JsonArray networks = obj["wifi_networks"].to<JsonArray>();
-  for (const auto& w : cfg.wifi) {
-    JsonObject network = networks.add<JsonObject>();
-    network["ssid"] = w.ssid; network["password_set"] = w.password[0] != 0;
-    network["min_rssi"] = w.minRssi; network["hidden"] = w.hidden; network["static_ip"] = w.staticIp;
-    char mac[18] = {};
-    if (w.bssidSet) snprintf(mac, sizeof(mac), "%02X:%02X:%02X:%02X:%02X:%02X", w.bssid[0],w.bssid[1],w.bssid[2],w.bssid[3],w.bssid[4],w.bssid[5]);
-    network["bssid"] = mac;
-    auto ip = [&](const char* key, const uint8_t* address) {
-      char text[16]; snprintf(text,sizeof(text),"%u.%u.%u.%u",address[0],address[1],address[2],address[3]); network[key]=text;
-    };
-    ip("ip",w.ip); ip("gateway",w.gateway); ip("subnet",w.subnet); ip("dns1",w.dns1);
-  }
-  obj["sensor_count"] = cfg.sensorCount();
-  JsonObject migration=obj["production_migration"].to<JsonObject>();
-  migration["pending"]=ConfigManager::migrationPending();
-  migration["revision"]=ConfigManager::migrationRevision();
-  migration["changes"]=ConfigManager::migrationChanges();
-  migration["accept_url"]="/api/v1/config/migration";
-}
 
 static void handleConfigGet_(WebServer& srv) {
   JsonDocument doc;
   addEnvelope_(doc, "bodaqs.logger.config");
   addLoggerIdentity_(doc);
   JsonObject config = doc["config"].to<JsonObject>();
-  addConfigGlobalsJson_(config, ConfigManager::get());
+  addConfigurationGlobalsJson(config, ConfigManager::get());
   sendJson_(srv, 200, doc);
 }
 
@@ -1412,6 +1377,9 @@ static void handleSensorTypes_(WebServer& srv) {
       if (!pd.key || (pd.hidden && strcmp(pd.key,"orient_plane") && strcmp(pd.key,"orient_normal_sign")) || strcasecmp(pd.key, "output_id") == 0) continue;
       JsonObject p = params.add<JsonObject>();
       p["key"] = pd.key;
+#if defined(ARDUINO_ARCH_ESP32)
+      p["scope"]=RecordingProfiles::isInstallationParameter(pd.key)?"installation":"capture";
+#endif
       p["type"] = paramTypeName_(pd.type);
       if (pd.def) p["default"] = pd.def;
       if (pd.choices) p["choices"] = (strcasecmp(pd.key, "output_mode") == 0) ? "RAW,LINEAR" : pd.choices;
@@ -1612,7 +1580,9 @@ static void handleSensorPut_(WebServer& srv) {
 
   SensorConfigEdit edit;
   if (!edit.ready()) { sendError_(srv, 503, "editor_unavailable", "Sensor editor unavailable."); return; }
-  LoggerConfig tmp = ConfigManager::get();
+  LoggerConfig* candidate = edit.candidate();
+  if (!candidate) { sendError_(srv, 503, "editor_unavailable", "Sensor editor unavailable."); return; }
+  LoggerConfig& tmp = *candidate;
   SensorSpec sp;
   if (!tmp.getSensorSpec(idx, sp)) {
     sendError_(srv, 404, "unknown_sensor", "Sensor index is not configured.");
@@ -1626,7 +1596,6 @@ static void handleSensorPut_(WebServer& srv) {
   strncpy(tmp.sensors[idx].name, sp.name, sizeof(tmp.sensors[idx].name) - 1);
   tmp.sensors[idx].name[sizeof(tmp.sensors[idx].name) - 1] = '\0';
   tmp.sensors[idx].params = sp.params;
-  ConfigManager::setSensorHeaderByIndex(idx, sp);
 
   if (!commitSensorEdit_(srv, edit, tmp)) return;
 
@@ -1658,17 +1627,16 @@ static void handleSensorPost_(WebServer& srv) {
   name.trim();
   SensorConfigEdit edit;
   if (!edit.ready()) { sendError_(srv, 503, "editor_unavailable", "Sensor editor unavailable."); return; }
-  if (!ConfigManager::appendSensor(type, name.length() ? name.c_str() : nullptr)) {
+  if (!edit.appendSensor(type, name.length() ? name.c_str() : nullptr)) {
     sendError_(srv, 500, "add_sensor_failed", "Failed to add sensor.");
     return;
   }
 
-  const uint8_t idx = ConfigManager::sensorCount() - 1;
+  LoggerConfig& tmp = *edit.candidate();
+  const uint8_t idx = tmp.sensorCount() - 1;
   SensorSpec sp;
-  ConfigManager::getSensorSpec(idx, sp);
+  tmp.getSensorSpec(idx, sp);
   if (!applySensorJson_(srv, req, sp)) return;
-  ConfigManager::setSensorHeaderByIndex(idx, sp);
-  LoggerConfig tmp = ConfigManager::get();
   tmp.sensors[idx] = sp;
   if (!commitSensorEdit_(srv, edit, tmp)) return;
   JsonDocument doc;
@@ -1689,12 +1657,12 @@ static void handleSensorDelete_(WebServer& srv) {
   if (!readSensorIndexArg_(srv, idx)) return;
   SensorConfigEdit edit;
   if (!edit.ready()) { sendError_(srv, 503, "editor_unavailable", "Sensor editor unavailable."); return; }
-  if (!ConfigManager::deleteSensorByIndex(idx)) {
+  if (!edit.deleteSensor(idx)) {
     sendError_(srv, 500, "delete_sensor_failed", "Failed to delete sensor.");
     return;
   }
   JsonDocument doc;
-  if (!commitSensorEdit_(srv, edit, ConfigManager::get())) return;
+  if (!commitSensorEdit_(srv, edit, *edit.candidate())) return;
   addEnvelope_(doc, "bodaqs.logger.sensor_deleted");
   doc["deleted_index"] = idx;
   doc["restart_recommended"] = false;
@@ -1705,6 +1673,9 @@ static void handleSensorDelete_(WebServer& srv) {
 }
 
 static void handleProductionMigrationApi_(WebServer& srv) {
+#if defined(ARDUINO_ARCH_ESP32)
+    sendError_(srv,426,"configuration_api_upgrade_required","Review and accept the JSON proposal using configuration API v2.");return;
+#endif
     JsonDocument request;
     if(!readJsonBody_(srv,request)) return;
     if(!request["acknowledge"].is<bool>() || !request["acknowledge"].as<bool>()) { sendError_(srv,400,"acknowledgement_required","Review the exact migration changes first"); return; }

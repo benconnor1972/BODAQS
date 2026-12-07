@@ -1,3 +1,4 @@
+#include "RecordingProfileFingerprint.h"
 #include "BdqLogWriter.h"
 #include "RecordingReadiness.h"
 
@@ -1618,6 +1619,7 @@ void appendRecordingMembership_(JsonOutput& out,const LoggerConfig& cfg) {
   appendKeyString_(out,2,"mode",cfg.recordingBestEffort?"best_effort":"strict");
   appendKeyBool_(out,2,"qualified",decision.qualified);
   appendKeyBool_(out,2,"unqualified_candidate",decision.candidate);
+  appendKeyBool_(out,2,"diagnostic_only",decision.diagnosticOnly);
   appendKeyString_(out,2,"qualification_profile",observation.profileId);
   appendKeyUInt_(out,2,"qualification_revision",observation.profileRevision);
   appendKeyUInt_(out,2,"requested_mask",decision.requested);
@@ -1630,8 +1632,9 @@ void appendRecordingMembership_(JsonOutput& out,const LoggerConfig& cfg) {
     separated=true;out+='{';
     const uint32_t bit=index<32?uint32_t{1}<<index:0;
     appendKeyUInt_(out,3,"configured_index",index);
-    appendKeyString_(out,3,"sensor_id",spec.name);
-    appendKeyString_(out,3,"sensor_type",SensorRegistry::typeKey(spec.type));
+    appendKeyString_(out,3,"sensor_id",spec.metadata && spec.metadata->stableId.length()?spec.metadata->stableId.c_str():spec.name);
+    appendKeyString_(out,3,"sensor_name",spec.name);
+    appendKeyString_(out,3,"sensor_type",spec.metadata && spec.metadata->typeToken.length()?spec.metadata->typeToken.c_str():SensorRegistry::typeKey(spec.type));
     appendKeyBool_(out,3,"requested",(decision.requested&bit)!=0);
     appendKeyBool_(out,3,"selected_at_preparation",(decision.selected&bit)!=0);
     appendKeyBool_(out,3,"zero_data_exclusion",(decision.excluded&bit)!=0);
@@ -1646,8 +1649,16 @@ void appendRecordingMembership_(JsonOutput& out,const LoggerConfig& cfg) {
 void appendRecordingConfiguration_(JsonOutput& out, const LoggerConfig& cfg, bool comma = true) {
   appendKey_(out, 1, "recording_configuration");
   out += F("{\n");
-  appendKeyString_(out, 2, "schema", "bodaqs.recording_configuration.v1");
-  appendKeyUInt_(out, 2, "local_row_rate_hz", cfg.sampleRateHz);
+  appendKeyString_(out, 2, "schema", cfg.recordingProfileId[0] ? "bodaqs.recording_configuration.v2" : "bodaqs.recording_configuration.v1");
+  if (cfg.recordingProfileId[0]) {
+    char fingerprint[17]; RecordingProfiles::acquisitionFingerprint(cfg, fingerprint);
+    appendKeyString_(out, 2, "profile_id", cfg.recordingProfileId);
+    appendKeyString_(out, 2, "profile_name", cfg.recordingProfileName);
+    appendKeyString_(out, 2, "acquisition_fingerprint", fingerprint);
+    appendKeyString_(out, 2, "fingerprint_contract", "bodaqs.capture_fingerprint.v1");
+    appendKeyString_(out, 2, "recording_policy", cfg.recordingBestEffort ? "best_effort" : "strict");
+    appendKeyString_(out, 2, "settings_evidence", "desired_projection; applied settings declared by each stream");
+  } else appendKeyUInt_(out, 2, "local_row_rate_hz", cfg.sampleRateHz);
   appendKeyUInt_(out, 2, "calibration_snapshot_version", 1);
   appendKey_(out, 2, "sensors");
   out += '[';
@@ -1659,17 +1670,19 @@ void appendRecordingConfiguration_(JsonOutput& out, const LoggerConfig& cfg, boo
     separated = true;
     out += F("{\n");
     appendKeyUInt_(out, 3, "configured_index", index);
-    appendKeyString_(out, 3, "sensor_id", spec.name);
-    appendKeyString_(out, 3, "sensor_type", SensorRegistry::typeKey(spec.type));
+    appendKeyString_(out, 3, "sensor_id", spec.metadata && spec.metadata->stableId.length() ? spec.metadata->stableId.c_str() : spec.name);
+    appendKeyString_(out, 3, "sensor_name", spec.name);
+    appendKeyString_(out, 3, "sensor_type", spec.metadata && spec.metadata->typeToken.length() ? spec.metadata->typeToken.c_str() : SensorRegistry::typeKey(spec.type));
     appendKeyBool_(out, 3, "configured_muted", spec.mutedDefault);
 #if BODAQS_PRODUCTION_RECORDING
     const bool stringPot=spec.type==SensorType::AS5600StringPotAnalog || spec.type==SensorType::AS5600StringPotI2C;
 #else
     const bool stringPot=false;
 #endif
-    char countStream[40]{};
-    if(stringPot) snprintf(countStream,sizeof countStream,"%s_counts",spec.name);
-    appendKeyString_(out, 3, "stream_key", spec.type == SensorType::AnalogPot ? "primary" : countStream);
+    char countStream[64]{};
+    const bool nativeAnalog = cfg.recordingProfileId[0] && spec.type == SensorType::AnalogPot;
+    if(stringPot || nativeAnalog) snprintf(countStream,sizeof countStream,"%s_counts",spec.name);
+    appendKeyString_(out, 3, "stream_key", spec.type == SensorType::AnalogPot && !nativeAnalog ? "primary" : countStream);
     const auto assignment = sensorAssignment(spec, board::gBoard);
     const char* kind = "unknown";
     switch (assignment.kind) {
@@ -1699,7 +1712,8 @@ void appendRecordingConfiguration_(JsonOutput& out, const LoggerConfig& cfg, boo
     out += F("},\n");
     appendKey_(out, 3, "raw_fields"); out += '[';
     if(stringPot) out+=F("\"wrapped_count\",\"unwrapped_count\"");
-    bool fieldSeparated = stringPot;
+    if(nativeAnalog) out+=F("\"raw_count\"");
+    bool fieldSeparated = stringPot || nativeAnalog;
     const auto columns = SensorManager::describeSensorColumns(nullptr, 0, true);
     for (uint16_t column = 0; column < columns; ++column) {
       SensorColumnDescriptor descriptor;
@@ -1786,8 +1800,10 @@ bool serializeMetadataJson_(
   appendKeyString_(out, 1, "recording_id", info.sessionId && *info.sessionId ? info.sessionId : "unknown");
   appendKeyString_(out, 1, "path", info.logPath);
   appendKeyUInt_(out, 1, "created_unix_us", info.createdUnixUs);
-  appendKeyUInt_(out, 1, "sample_rate_hz", info.sampleRateHz);
-  appendKeyUInt_(out, 1, "sample_period_us", info.samplePeriodUs);
+  if (!cfg || !cfg->recordingProfileId[0]) {
+    appendKeyUInt_(out, 1, "sample_rate_hz", info.sampleRateHz);
+    appendKeyUInt_(out, 1, "sample_period_us", info.samplePeriodUs);
+  }
   appendKeyString_(out, 1, "timezone", info.timezone && *info.timezone ? info.timezone : "unknown");
   appendKeyString_(out, 1, "started_at_utc", info.startedAtUtc);
   appendKeyString_(out, 1, "started_at_local", info.startedAtLocal);
@@ -1800,7 +1816,7 @@ bool serializeMetadataJson_(
   appendImuConfigs_(out);
   appendCanMaster_(out, 1);
   if (multiStream) {
-    appendKeyString_(out, 1, "native_stream_contract", "bodaqs.native_stream.v1");
+    appendKeyString_(out, 1, "native_stream_contract", cfg && cfg->recordingProfileId[0] ? "bodaqs.native_stream.v2" : "bodaqs.native_stream.v1");
     appendKeyUInt_(out, 1, "stream_count", streamCount);
     appendKey_(out, 1, "logger_monotonic_clock");
     out += F("{\n");

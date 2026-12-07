@@ -32,6 +32,9 @@ class BundleReleaseTest(unittest.TestCase):
                 manifest = json.load(stream.extractfile(members[0]))
                 self.assertEqual(manifest["api_min"], 1)
                 self.assertEqual(manifest["api_max"], 1)
+                self.assertEqual(manifest["config_api_min"], 2)
+                self.assertEqual(manifest["config_api_max"], 2)
+                self.assertIn("recording_profiles", manifest["requires"])
                 self.assertEqual(len(manifest["files"]), 2)
                 self.assertEqual(manifest["files"][1]["sha256"],
                                  hashlib.sha256((source / "index.html").read_bytes()).hexdigest())

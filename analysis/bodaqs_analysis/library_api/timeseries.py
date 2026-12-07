@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 
 from bodaqs_analysis.artifacts import ArtifactStore, list_event_types
+from bodaqs_analysis.native_streams import is_native, user_marks
 
 from .catalog import _signal_display_name, _signal_id
 from .errors import InvalidRequestError, SessionNotFoundError, SignalNotFoundError, TimeseriesUnavailableError
@@ -55,6 +56,9 @@ def get_timeseries_window(
         )
 
     meta = _read_json_object(store.path_session_meta(run_id, session_id))
+    if is_native({"meta": meta}):
+        raise TimeseriesUnavailableError("Native sessions use the multi-stream time-series endpoint; select each signal's stream_name.",
+            details={"data_layout": "native_multistream_v1", "required_endpoint": "multistream_timeseries_window"})
     df_path = store.path_session_df(run_id, session_id)
     if not df_path.exists():
         raise TimeseriesUnavailableError(
@@ -259,13 +263,17 @@ def get_multistream_timeseries_window(
         for value in (group["time"].get("values") or [])
         if isinstance(value, (int, float)) and np.isfinite(value)
     ]
-    primary_meta, primary_path, _ = _stream_source(
-        store,
-        run_id=run_id,
-        session_id=session_id,
-        session_meta=session_meta,
-        stream_name="primary",
-    )
+    native = is_native({"meta": session_meta})
+    marks = []
+    if bool(request.get("include_marks", False)):
+        if native:
+            frame = user_marks({"meta": session_meta})
+            frame = _window_dataframe(frame, time_column="time_s", requested_start_s=window_request["start_s"], requested_end_s=window_request["end_s"])
+            marks = _mark_overlays(frame, time_column="time_s", mark_column="mark")
+        else:
+            primary_meta, primary_path, _ = _stream_source(store, run_id=run_id, session_id=session_id,
+                session_meta=session_meta, stream_name="primary")
+            marks = _primary_marks(primary_path, primary_meta, window_request=window_request)
     return {
         "schema": MULTISTREAM_TIMESERIES_WINDOW_SCHEMA,
         "version": MULTISTREAM_TIMESERIES_WINDOW_VERSION,
@@ -291,11 +299,8 @@ def get_multistream_timeseries_window(
             if bool(request.get("include_events", False))
             else []
         ),
-        "marks": _primary_marks(
-            primary_path,
-            primary_meta,
-            window_request=window_request,
-        ) if bool(request.get("include_marks", False)) else [],
+        "marks": marks,
+        **({"data_layout": session_meta["data_layout"], "recording_bounds": session_meta.get("recording_bounds")} if native else {}),
         "warnings": [],
     }
 

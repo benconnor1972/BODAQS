@@ -1,3 +1,9 @@
+#include <new>
+static bool failSensorObjectAllocation = false;
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept {
+  if (failSensorObjectAllocation) return nullptr;
+  try { return ::operator new(bytes); } catch (...) { return nullptr; }
+}
 #include <cassert>
 #include <cmath>
 #include <fstream>
@@ -23,6 +29,7 @@ class HardwareSerial {public:void end(){} void begin(uint32_t,int,int,int){} voi
 HardwareSerial Serial1,Serial2;
 constexpr int SERIAL_8N1=0,COM_TYPE_UBX=1,VAL_LAYER_RAM=1;
 uint32_t micros(){return uint32_t(millis())*1000;}
+int64_t esp_timer_get_time(){return int64_t(millis())*1000;}
 class SFE_UBLOX_GNSS_SERIAL {
 public:
  bool fix=true,date=true,time=true;
@@ -105,6 +112,12 @@ static void startupFailureChecks() {
 }
 
 int main(int argc,char** argv) {
+  SensorCreationFailure failure = SensorCreationFailure::None;
+  ParamPack empty;
+  failSensorObjectAllocation = true;
+  assert(DANF10NGpsSensor::create("oom", empty, false, &failure) == nullptr);
+  assert(failure == SensorCreationFailure::Allocation);
+  failSensorObjectAllocation = false;
   assert(argc==2);
 #if !BODAQS_PRODUCTION_RECORDING
   for(auto mode:{DANF10NGpsSensor::DiagnosticMode::Normal,DANF10NGpsSensor::DiagnosticMode::Disabled,

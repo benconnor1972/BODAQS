@@ -1,3 +1,6 @@
+#if BODAQS_PROFILE_FIXTURE
+#include "RecordingSessionEvidence.h"
+#endif
 #include "RemoteImuStream.h"
 #include "BdqV2StreamQueue.h"
 #include "BdqV2Writer.h"
@@ -139,12 +142,24 @@ int main(int argc,char** argv) {
   auto& pd=descriptors[2];pd.source=primary.source();pd.channels=channels;pd.channelCount=4;
   std::strcpy(pd.streamKey,"primary");std::strcpy(pd.transport,"local");std::strcpy(pd.clockId,"logger_monotonic");
   std::strcpy(pd.clockRelation,"logger_monotonic");pd.nominalSampleRateNumeratorHz=200;pd.statusFlags=flags;pd.statusFlagCount=1;
-  const size_t size=BdqV2Catalog::measure("adapter_fixture",descriptors,3);assert(size);
+#if BODAQS_PROFILE_FIXTURE
+  RecordingSessionEvidence system;
+  descriptors[2]=system.descriptor();assert(system.start(1000));assert(system.stop(500000,1));
+  constexpr bool profileSemantics=true;
+#else
+  constexpr bool profileSemantics=false;
+#endif
+  const size_t size=BdqV2Catalog::measure("adapter_fixture",descriptors,3,profileSemantics);assert(size);
   std::vector<char> catalog(size+1);size_t lengthOut=0;
-  assert(BdqV2Catalog::write("adapter_fixture",descriptors,3,catalog.data(),catalog.size(),lengthOut));
+  assert(BdqV2Catalog::write("adapter_fixture",descriptors,3,catalog.data(),catalog.size(),lengthOut,profileSemantics));
   const char metadata[]=R"({"format":"bdq.v2","format_name":"BDQLOG v2","recording_id":"adapter_fixture","device_id":"adapter_fixture","firmware_name":"BODAQS","firmware_version":"169-host","hardware_version":"host","created_unix_us":0,"timezone":"Australia/Perth","log_format":"bodaqs_multi_stream_binary","native_stream_contract":"bodaqs.native_stream.v1","stream_count":3,"logger_monotonic_clock":{"clock_id":"logger_monotonic","unit":"us","nondecreasing":true}})";
+  std::string chosenMetadata(metadata);
+#if BODAQS_PROFILE_FIXTURE
+  const char* oldContract="bodaqs.native_stream.v1";
+  chosenMetadata.replace(chosenMetadata.find(oldContract),strlen(oldContract),"bodaqs.native_stream.v2");
+#endif
   FileSink sink(argv[2]);uint8_t workspace[2048];BdqV2Writer writer;
   for(const auto& d:descriptors) assert(writer.addStream(d.source));
-  assert(writer.begin(sink,workspace,sizeof workspace,0,metadata,sizeof metadata-1,catalog.data(),lengthOut));
+  assert(writer.begin(sink,workspace,sizeof workspace,0,chosenMetadata.c_str(),chosenMetadata.size(),catalog.data(),lengthOut));
   assert(writer.end("{}",2));assert(!writer.failed() && stream.empty());
 }

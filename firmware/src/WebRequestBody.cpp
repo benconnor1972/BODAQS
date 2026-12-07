@@ -1,4 +1,5 @@
 #include "WebRequestBody.h"
+#include "HttpFileSender.h"
 #include <memory>
 #include <ArduinoJson.h>
 
@@ -17,9 +18,11 @@ bool isCurrent(WebServer& server) { return currentServer == &server && currentBo
 String sensorId(WebServer& server) {
   if (!isCurrent(server)) return String();
   JsonDocument request;
-  if (deserializeJson(request, *currentBody) || !request["id"].is<unsigned>()) return String();
+  if (deserializeJson(request, currentBody->c_str(), currentBody->length()) || !request["id"].is<unsigned>()) return String();
   return String(request["id"].as<unsigned>());
 }
+
+size_t length(WebServer& server) { return isCurrent(server) ? currentBody->length() : 0; }
 
 char* buffer(WebServer& server) { return isCurrent(server) && currentBody->length() ? &(*currentBody)[0] : nullptr; }
 
@@ -46,7 +49,7 @@ void registerJson(WebServer& server, const char* path, HTTPMethod method,
       *request = Request{};
       if (server.clientContentLength() <= 0 || size_t(server.clientContentLength()) > limit) {
         server.send(413, "application/json", "{\"error\":\"body_too_large\"}");
-        server.close();
+        HttpFileSender::abortResponse(server);
         return;
       }
       request->good = request->text.reserve(server.clientContentLength());

@@ -51,6 +51,9 @@ struct ButtonBindingDef {
 
 struct LoggerConfig {
   char     loggerName[32]   = "BODAQS";
+  // Runtime projection of the selected profile, empty for legacy input.
+  char     recordingProfileId[37] = {};
+  char     recordingProfileName[32] = {};
 
   // sampling / time
   uint16_t sampleRateHz     = 100;
@@ -127,11 +130,47 @@ struct LoggerConfig {
 
 };
 
+// An owning copy for idle configuration work. Allocate on the heap: backing
+// storage for the full catalogue does not fit the logger task's stack.
+// LoggerConfig itself remains a lightweight view for existing runtime callers.
+class OwnedLoggerConfig {
+public:
+  explicit OwnedLoggerConfig(const LoggerConfig& source);
+  OwnedLoggerConfig(const OwnedLoggerConfig& source);
+  OwnedLoggerConfig& operator=(const OwnedLoggerConfig& source);
+  LoggerConfig& get() { return config_; }
+  const LoggerConfig& get() const { return config_; }
+  bool complete() const { return complete_; }
+  bool appendSensor(SensorType type, const char* name);
+  bool deleteSensor(uint8_t index);
+
+private:
+  void copyFrom_(const LoggerConfig& source);
+  LoggerConfig config_;
+  ParamStore stores_[MAX_SENSORS];
+  SensorConfigMetadata metadata_[MAX_SENSORS];
+  bool complete_ = true;
+};
+
 class ConfigManager {
   public:
     static void begin(const char* filename);
+    static void initializeDefaults(LoggerConfig& configuration);
+    static bool beginProfileChange();
+    static bool beginManagedConfigurationChange();
+    static const char* legacyConfigurationPath();
+    static bool legacyMigrationValid();
+    static bool migrationHasExplicitPolicy();
+    static bool profileConfigurationMutable();
+    static bool calibrationOperationMutable(const char* sensorName);
+    static bool idleForStorageChanges();
+    static void endProfileChange();
+    static bool profileChangePending();
     static bool migrationPending();
     static bool configurationMutable();
+    static bool usesProfileDocument();
+    static bool adoptProfileConfiguration(const LoggerConfig& configuration, const char* documentRevision = nullptr);
+    static void setConfigurationProblem(const char* detail);
     static String configurationBlocker();
     static String migrationRevision();
     static String migrationChanges();
@@ -166,6 +205,7 @@ class ConfigManager {
 
     // load/save/print the whole config file (includes sensor blocks)
     static bool load(LoggerConfig& cfg);
+    static bool loadLegacyAfterStorageReturn(LoggerConfig& cfg);
     static bool reload();
     static bool save(const LoggerConfig& cfg);
     static void print(const LoggerConfig& cfg);

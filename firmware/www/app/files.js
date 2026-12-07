@@ -27,7 +27,7 @@ export async function files(ctx,path='/') {
   const tableHost=element('div',null,{class:'table-scroll'});page.append(tableHost);
   const paging=element('div',null,{class:'actions'});page.append(paging);
   const selected=()=>ctx.selection.paths;
-  const selectable=()=>listing.entries.filter(entry=>!entry.directory&&!entry.protected);
+  const selectable=()=>listing.entries.filter(entry=>!entry.directory&&!entry.protected&&!entry.managed_configuration);
   const refreshSelection=()=>{
     selectionStatus.textContent=`${selected().length}/40 files selected`;
     const entries=selectable();
@@ -93,7 +93,7 @@ export async function files(ctx,path='/') {
     const heading=element('thead'),body=element('tbody');heading.append(header);table.append(heading,body);
     for(const entry of listing.entries) {
       const row=element('tr'),choose=element('td');
-      if(!entry.directory&&!entry.protected) {
+      if(!entry.directory&&!entry.protected&&!entry.managed_configuration) {
         const input=element('input',null,{type:'checkbox','aria-label':`Select ${entry.name}`});input.checked=ctx.selection.selected.has(entry.path);
         input.addEventListener('change',()=>{try{ctx.selection.set(entry.path,input.checked);}catch(error){input.checked=false;ctx.error(error);}refreshSelection();});choose.append(input);
       }
@@ -102,6 +102,7 @@ export async function files(ctx,path='/') {
       else name.textContent=entry.name;
       const operations=element('td');
       if(entry.protected)operations.append(element('a','Manage web UI assets',{href:'/recovery',class:'button-link'}));
+      else if(entry.managed_configuration)operations.append(element('a','Manage configuration',{href:'#profiles',class:'button-link'}));
       else if(entry.directory)operations.append(button('Remove empty folder',()=>{
         if(confirm(`Remove empty folder ${entry.name}?`))ctx.mutate(()=>ctx.api.write('/api/ui/files',{action:'rmdir',path:entry.path},null,'POST'),()=>load(0));
       }));
@@ -124,5 +125,5 @@ export async function files(ctx,path='/') {
     if(summary.sessions)sessionSummary.textContent=`Sessions: ${summary.sessions.complete} importable, ${summary.sessions.incomplete} incomplete, ${summary.sessions.archives_preparing} archives being prepared.`;
   } catch(problem){ctx.error(problem);}
   let storageAvailable=ctx.state.storage_local;
-  return {onState:state=>{updateMode(state);if(state.storage_local && storageAvailable===false)load(0).catch(ctx.error);storageAvailable=state.storage_local;}};
+  return {mutationScope:'files',onState:state=>{updateMode(state);if(state.storage_local && storageAvailable===false)load(0).catch(ctx.error);storageAvailable=state.storage_local;}};
 }

@@ -1,7 +1,8 @@
 import {element,button,field,read,section,details,form,setNotice} from './dom.js';
+import {changeProfile} from './client.js';
 
 export async function settings(ctx) {
-  const response=await ctx.api.read('/api/v1/config');
+  const response=await ctx.api.read('/api/config/v2/logger');
   if(!ctx.active())return {};
   const page=ctx.mount('General settings');
   const config=response.config;
@@ -11,8 +12,6 @@ export async function settings(ctx) {
   const general=section(editor,'Logger and recording');
   const add=(parent,key,label,options={})=>controls[key]=field(parent,label,config[key],{name:key,...options});
   add(general,'logger_name','Logger name');
-  add(general,'sample_rate_hz','Sample rate (Hz)',{choices:ctx.state.sample_rates});
-  add(general,'recording_best_effort','Allow best-effort recording membership',{type:'checkbox',help:'Strict membership is the default. Best effort permits explicit exclusions.'});
   add(general,'timestamp_mode','Timestamp format',{choices:['human','fast']});
   add(general,'omit_metadata','Omit metadata',{type:'checkbox'});
   add(general,'startup_log_to_sd','Capture startup log on next boot',{type:'checkbox'});
@@ -44,24 +43,17 @@ export async function settings(ctx) {
   editor.append(element('button','Save settings',{type:'submit'}));
   ctx.watch(editor);
   const status=element('p',null,{class:'notice',role:'status',hidden:''});page.append(status);
-  const migration=config.production_migration;
-  if(migration?.pending) {
-    details(page,'Review required configuration migration',migration.changes);
-    page.append(button('Accept reviewed migration',()=>{
-      if(confirm('Accept these exact migration changes? The original configuration is retained.'))
-        ctx.mutate(()=>ctx.api.write('/api/ui/config/migration',{acknowledge:true,revision:migration.revision},revision,'POST'),()=>ctx.reload());
-    }));
-  }
+  if(config.production_migration?.pending)page.append(element('a','Review configuration migration',{href:'#profiles',class:'button-link'}));
   async function save() {
     const data=Object.fromEntries(Object.entries(controls).map(([key,control])=>[key,read(control)]));
-    data.sample_rate_hz=Number(data.sample_rate_hz);data.log_level=Number(data.log_level);
+    data.log_level=Number(data.log_level);
     if(!data.wifi_ap_password)delete data.wifi_ap_password;
     data.wifi_networks=networks.map(group=>{
       const values=Object.fromEntries(Object.entries(group).map(([key,control])=>[key,read(control)]));
       if(!values.password)delete values.password;
       return values;
-    });
-    await ctx.mutate(()=>ctx.api.write('/api/ui/config',data,revision),result=>{
+    }).filter(network=>network.ssid!=='');
+    await ctx.mutate(()=>changeProfile(ctx.api,{operation:'logger',logger:data},revision),result=>{
       revision=result.configuration_revision;ctx.clean();
       setNotice(status,'Settings saved. Startup capture takes effect on the next boot; network changes may require reconnecting or restarting Wi-Fi.');
     },'Saving…');

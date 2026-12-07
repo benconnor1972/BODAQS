@@ -12,6 +12,7 @@
 #include "WebServerManager.h"
 #include "WiFi.h"
 #include "ConfigManager.h"
+#include "RecordingProfileStorage.h"
 #include "DisplayManager.h"
 #include "UI.h"
 #include "LoggingManager.h"
@@ -20,6 +21,7 @@
 #include "Sensor.h"
 #include "SensorManager.h"
 #include "SensorConfigEdit.h"
+#include "RecordingProfileService.h"
 #include "AnalogPotSensor.h"
 #include "DebugLog.h"
 #include "MenuSystem.h"
@@ -308,12 +310,17 @@ void setup() {
   ConfigManager::begin("/config/loggercfg.txt");
 
 
-  if (!ConfigManager::load(g_cfg)) {
-    LOGW_TAG("CFG", "Load failed, using defaults\n");
-  } else {
-    LOGI_TAG("CFG", "Loaded");
-  }
+  const auto profileLoad = RecordingProfiles::loadFromCard(g_cfg);
+  if (profileLoad == RecordingProfiles::CardLoad::NoJson) {
+    if (!ConfigManager::load(g_cfg)) {
+      ConfigManager::setConfigurationProblem("No valid configuration; restore the SD configuration file");
+      LOGW_TAG("CFG", "Configuration recovery required\n");
+    } else LOGI_TAG("CFG", "Loaded legacy configuration\n");
+  } else if (profileLoad == RecordingProfiles::CardLoad::Unresolved) {
+    LOGW_TAG("CFG", "Configuration recovery required: %s\n", ConfigManager::configurationBlocker().c_str());
+  } else LOGI_TAG("CFG", "Loaded recording profile %s\n", g_cfg.recordingProfileName);
 
+  RecordingProfiles::initializeChangeService();
   applyLogSettings_(g_cfg);
   BOOT_LOGI("SETUP: A ButtonBindingTable::initFromConfig\n");
   if (StartupLog::begin(g_cfg.startupLogToSd)) {
@@ -356,7 +363,10 @@ void setup() {
 
   BOOT_LOGI("SETUP: C buildsensorsfromFromConfig\n");
 
-  SensorManager::buildSensorsFromConfig(g_cfg);
+  char sensorBuildError[128]{};
+  if (!SensorManager::buildSensorsFromConfig(g_cfg, sensorBuildError, sizeof(sensorBuildError))) {
+    ConfigManager::setConfigurationProblem(sensorBuildError);
+  }
   BOOT_LOGI("SETUP: C done\n");
 
   BOOT_LOGI("SETUP: D finalize begin\n");
@@ -491,6 +501,7 @@ void loop() {
   StorageManager_loop();       
   WebServerManager::loop();
   SensorConfigEdit::serviceApplication();
+  RecordingProfiles::serviceChange();
   CanImuCapture::service();
   LoggingManager::loop();
   CanMasterManager::loop();

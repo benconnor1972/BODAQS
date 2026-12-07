@@ -21,7 +21,7 @@ def main():
     model = model.replace("int analogRead(uint8_t) { return 123; }", "int analogRead(uint8_t) { return 123; }\nunsigned resolution=0; void analogReadResolution(unsigned bits) { resolution=bits; }")
     model = re.sub(r"uint32_t ulTaskNotifyTake\(int, TickType_t ticks\) \{.*?\n\}",
                    "uint32_t ulTaskNotifyTake(int, TickType_t ticks);", model, flags=re.S)
-    model = model.replace("// PRODUCTION_MANAGER", "int8_t digitalPinToAnalogChannel(uint8_t pin) {return pin >= 1 && pin <= 20 ? int8_t(pin-1) : -1;}\n// PRODUCTION_MANAGER")
+    model = model.replace("// PRODUCTION_MANAGER", '#include "IndependentAnalogCapture.h"\n' + "int8_t digitalPinToAnalogChannel(uint8_t pin) {return pin >= 1 && pin <= 20 ? int8_t(pin-1) : -1;}\n// PRODUCTION_MANAGER")
     timers = r'''
 constexpr uint32_t portMAX_DELAY=UINT32_MAX;
 constexpr int ESP_OK=0, MALLOC_CAP_INTERNAL=1, MALLOC_CAP_8BIT=2, MALLOC_CAP_DMA=4;

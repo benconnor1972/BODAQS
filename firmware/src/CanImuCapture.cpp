@@ -121,7 +121,7 @@ const char* phaseName(Phase p){
 }
 Status status(){return view;}
 bool start(uint8_t sensor,char* error,size_t capacity){
-  if(view.busy || !ConfigManager::configurationMutable() || AcquisitionControl::active())return fail(error,capacity,"Stop recording, upload and other captures first");
+  if(sensor>=ConfigManager::sensorCount() || view.busy || !ConfigManager::calibrationOperationMutable(ConfigManager::get().sensors[sensor].name) || AcquisitionControl::active())return fail(error,capacity,"Stop recording, upload and other captures first");
   SensorSpec spec;if(!ConfigManager::getSensorSpec(sensor,spec) || spec.type!=SensorType::LSM6DSO32XImu)return fail(error,capacity,"Select a CAN IMU");
   char detail[96];if(!Lsm6dso32xConfig::validateSpec(spec,detail,sizeof detail))return fail(error,capacity,detail);
   node=sensorAssignment(spec,nullptr).provider.index;
@@ -154,7 +154,7 @@ bool cancel(uint8_t sensor,uint32_t operation){
   cancelled=true;if(view.phase!=Phase::Handoff)stop(nullptr);return true;
 }
 bool clear(uint8_t sensor,char* error,size_t capacity){
-  if(!ConfigManager::configurationMutable())return fail(error,capacity,"Configuration locked");
+  if(sensor>=ConfigManager::sensorCount() || !ConfigManager::calibrationOperationMutable(ConfigManager::get().sensors[sensor].name))return fail(error,capacity,"Configuration locked");
   SensorSpec spec;if(!ConfigManager::getSensorSpec(sensor,spec) || spec.type!=SensorType::LSM6DSO32XImu)return fail(error,capacity,"Select a CAN IMU");
   const char* keys[]={"orient_valid"};const String values[]={"false"};
   if(!ConfigManager::saveSensorParamsByName(spec.name,keys,values,1))return fail(error,capacity,"Could not persist clear; previous alignment preserved");

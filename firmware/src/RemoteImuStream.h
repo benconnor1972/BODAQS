@@ -9,7 +9,7 @@ struct RemoteImuBinding {
   uint32_t boot=0;
   uint64_t uid=0, masterUid=0, masterBoot=0, session=0, recording=0, context=0;
   uint8_t effective[192]={};
-  char sensorId[32]={}, mountPoint[32]={}, calibrationRef[32]={};
+  char sensorId[37]={}, mountPoint[32]={}, calibrationRef[32]={};
   char domain[24]={}, end[16]={};
   bool orientationValid=false;
   bool compactPackets=false; // additive observation schema; legacy remains default

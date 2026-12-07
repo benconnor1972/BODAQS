@@ -31,7 +31,7 @@ constexpr int MSBFIRST=1, SPI_MODE1=1;
 struct SPISettings { SPISettings(uint32_t, int, int) {} };
 ''', encoding="utf-8")
         cpp = temp / "fixture.cpp"
-        cpp.write_text(fixture.replace("// PRODUCTION_MANAGER", source), encoding="utf-8")
+        cpp.write_text(fixture.replace("// PRODUCTION_MANAGER", "int8_t digitalPinToAnalogChannel(uint8_t pin) {return pin >= 1 && pin <= 20 ? int8_t(pin-1) : -1;}\n" + source), encoding="utf-8")
         for async_path, wreg_starts in ((0, 0), (1, 0), (0, 1), (1, 1)):
             exe = temp / f"fixture-{async_path}-{wreg_starts}.exe"
             subprocess.run([

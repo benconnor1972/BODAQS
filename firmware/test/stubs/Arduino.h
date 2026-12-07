@@ -102,15 +102,18 @@ public:
 
     // Capacity
     size_t length() const { return len_; }
-    void reserve(size_t size) {
+    bool reserve(size_t size) {
         if (size + 1 > cap_) {
-            cap_ = size + 1;
-            char* nb = (char*)realloc(buf_, cap_);
-            if (nb) {
-                buf_ = nb;
-                if (len_ == 0) buf_[0] = '\0';
-            }
+            char* nb = (char*)realloc(buf_, size + 1);
+            if (!nb) return false;
+            buf_ = nb; cap_ = size + 1;
+            if (len_ == 0) buf_[0] = '\0';
         }
+        return true;
+    }
+    bool concat(const char* bytes, size_t count) {
+        if (!bytes || !reserve(len_ + count)) return false;
+        memcpy(buf_ + len_, bytes, count); len_ += count; buf_[len_] = '\0'; return true;
     }
 
     // Access

@@ -73,10 +73,13 @@ public:
   bool getInt  (const char* key, long&   out) const;
   bool getFloat(const char* key, double& out) const;
   bool set(const char* key, const String& value);
+  bool set(const char* key, const char* value);
   bool setInt(const char* key, long v);
   bool setFloat(const char* key, double v);
   bool setBool(const char* key, bool v);
   bool clear();
+  // Copy values into independent storage, retaining no reference to this view.
+  void copyTo(ParamStore& destination) const;
 
   void bind(const void* impl) { impl_ = impl; }
 

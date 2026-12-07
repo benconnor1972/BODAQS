@@ -31,6 +31,7 @@ void heap_caps_free(void*);
 #include <stddef.h>
 #include <stdint.h>
 using esp_err_t = int;
+constexpr esp_err_t ESP_OK = 0;
 struct sdmmc_card_t { struct {uint32_t sector_size; int capacity;} csd; };
 """,
         }
@@ -43,6 +44,7 @@ struct sdmmc_card_t { struct {uint32_t sector_size; int capacity;} csd; };
             args.compiler, "-std=c++17", "-Wall", "-Wextra", "-DESP32=1",
             "-DBODAQS_PRODUCTION_RECORDING=1", "-I", str(folder), "-I", str(root / "src"),
             str(root / "src/RecordingStoragePath.cpp"),
+            str(root / "src/StoragePersistence.cpp"),
             str(root / "test/recording_storage_path_runtime_fixture.cpp"), "-o", str(exe),
         ], check=True)
         subprocess.run([str(exe)], check=True, timeout=15)

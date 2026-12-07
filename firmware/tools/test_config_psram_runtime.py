@@ -8,8 +8,8 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--compiler',default='g++');args=parser.parse_args()
     root=Path(__file__).resolve().parents[1]
-    json_include=root/'.pio/libdeps/bodaqs_a8_resource_probe_usb/ArduinoJson/src'
-    fixture=(root/'test/sensor_config_runtime_fixture.cpp').read_text(encoding='utf-8')
+    json_include=root/'.pio/libdeps/bodaqs_a8v1_0_7_0_alpha/ArduinoJson/src'
+    fixture='#include "CalibrationActivity.h"\n#include "RecordingProfileLegacyRead.h"\n'+(root/'test/sensor_config_runtime_fixture.cpp').read_text(encoding='utf-8')
     fixture=fixture[:fixture.index('// PRODUCTION_API')]
     allocator=r'''
 bool psramAvailable=false;unsigned allocationCalls=0;
@@ -24,21 +24,23 @@ void* heap_caps_malloc(size_t bytes,unsigned caps){
     fixture=fixture.replace('// PRODUCTION_CONFIG',allocator+source).replace('// PRODUCTION_EDIT',edit)
     fixture+=r'''
 int main(){
- disk="preserve-original-file";
+ disk="# preserve-original-file";
  ConfigManager::begin("loggercfg");
 #if defined(BODAQS_ESP32S3_MINI_N4R2)
  assert(allocationCalls==1 && g_stores==nullptr);
  assert(ConfigManager::configurationBlocker().indexOf("memory unavailable")>=0);
  assert(!ConfigManager::configurationMutable());
  LoggerConfig candidate;candidate.sensorN=1;SensorSpec out;
- assert(!candidate.getSensorSpec(0,out));
+ // A standalone value has independent, empty parameters; live backing still fails closed.
+ assert(candidate.getSensorSpec(0,out) && out.params.size()==0);
+ assert(!ConfigManager::getSensorSpec(0,out));
  assert(!ConfigManager::load(candidate));
  assert(!ConfigManager::save(candidate));
  assert(!ConfigManager::appendSensor(SensorType::AnalogPot,"bad"));
  char line[]="sensor0.type=analog_pot";
  assert(!ConfigManager::parseLine(line,candidate));
  {SensorConfigEdit edit;assert(!edit.ready());}
- assert(disk=="preserve-original-file");
+ assert(disk=="# preserve-original-file");
  psramAvailable=true;ConfigManager::begin("loggercfg");
 #endif
  assert(ConfigManager::configurationMutable() && ConfigManager::configurationBlocker().length()==0);

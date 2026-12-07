@@ -1,4 +1,5 @@
 #include "AS5600StringPotSensorBase.h"
+#include "CalibrationActivity.h"
 
 #include <Arduino.h>
 #include <math.h>
@@ -210,8 +211,12 @@ bool AS5600StringPotSensorBase::describeRuntimeDiagnostics(SensorRuntimeDiagnost
 #endif
 }
 
-void AS5600StringPotSensorBase::publishAcquisitionCounts(int32_t counts,uint32_t tick,uint16_t status,uint32_t sequence) {
-  publishCountObservation(counts,tick,status,sequence);
+void AS5600StringPotSensorBase::publishAcquisitionCounts(int32_t counts,uint64_t tick,uint16_t status,uint32_t sequence,uint64_t) {
+#if BODAQS_PRODUCTION_RECORDING
+  m_countStream.observe(counts,sequence,uint32_t(tick),status,StringPotCountStream::Auxiliary{},tick);
+#else
+  publishCountObservation(counts,uint32_t(tick),status,sequence);
+#endif
 }
 
 void AS5600StringPotSensorBase::publishCountObservation(int32_t counts,uint32_t tick,uint16_t status,uint32_t sequence) const {
@@ -228,8 +233,8 @@ void AS5600StringPotSensorBase::markCountObservationGap() {
 #endif
 }
 #if BODAQS_PRODUCTION_RECORDING
-void AS5600StringPotSensorBase::publishI2CCountObservation(int32_t counts,uint32_t tick,uint16_t status,uint32_t sequence,const StringPotCountStream::Auxiliary& auxiliary) const {
-  m_countStream.observe(counts,sequence,tick,status,auxiliary);
+void AS5600StringPotSensorBase::publishI2CCountObservation(int32_t counts,uint64_t tick,uint16_t status,uint32_t sequence,const StringPotCountStream::Auxiliary& auxiliary) const {
+  m_countStream.observe(counts,sequence,uint32_t(tick),status,auxiliary,tick);
 }
 #endif
 
@@ -515,7 +520,7 @@ void AS5600StringPotSensorBase::setOutputMode(OutputMode m) {
 }
 
 bool AS5600StringPotSensorBase::beginCalibration(CalMode mode) {
-  if(!ConfigManager::configurationMutable()) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
   if (mode == CalMode::NONE) return false;
   cal_ = CalState{};
   cal_.mode = mode;
@@ -526,8 +531,8 @@ bool AS5600StringPotSensorBase::beginCalibration(CalMode mode) {
 }
 
 bool AS5600StringPotSensorBase::updateCalibration(int32_t latestCounts) {
-  if(!ConfigManager::configurationMutable()) return false;
-  if (cal_.phase != CalPhase::ACTIVE) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
+  if (cal_.phase != CalPhase::ACTIVE || latestCounts==INT32_MIN || latestCounts==INT32_MAX) return false;
   ++cal_.samples;
 
   if (cal_.mode == CalMode::ZERO) {
@@ -543,12 +548,14 @@ bool AS5600StringPotSensorBase::updateCalibration(int32_t latestCounts) {
 }
 
 bool AS5600StringPotSensorBase::finishCalibration(bool persist) {
-  if(!ConfigManager::configurationMutable()) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
+  if(!persist) {cal_=CalState{};return true;}
   if (cal_.phase != CalPhase::ACTIVE) return false;
 
   if (cal_.mode == CalMode::ZERO) {
     const bool haveZero = (cal_.first_counts != INT32_MAX);
     const int32_t zero=haveZero ? cal_.first_counts : currentRawCounts();
+    if(zero==INT32_MIN || zero==INT32_MAX)return false;
     if(persist) { const char* keys[]={"installed_zero_count"};const String values[]={String(zero)};
       if(!ConfigManager::saveSensorParamsByName(name(),keys,values,1))return false; }
     installed_zero_count_=zero;
@@ -578,10 +585,14 @@ bool AS5600StringPotSensorBase::finishCalibration(bool persist) {
 }
 
 int32_t AS5600StringPotSensorBase::currentRawCounts() const {
+  const auto index=ConfigManager::findSensorByName(name());
+  if(index>=0 && CalibrationActivity::owns(index)) {int32_t value=0;if(!readWrappedObservation(value))return INT32_MIN;return updateUnwrappedFromWrapped_(value);}
   return captureSample_().unwrappedRaw;
 }
 
 bool AS5600StringPotSensorBase::hasRawCounts() const {
+  const auto index=ConfigManager::findSensorByName(name());
+  if(index>=0 && CalibrationActivity::owns(index))return true;
 #if BODAQS_PRODUCTION_RECORDING
   StringPotCountStream::Sample sample;
   return m_countStream.snapshot(sample) && !(sample.quality&(StringPotCountStream::InvalidInput|

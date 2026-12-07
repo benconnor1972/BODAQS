@@ -38,7 +38,9 @@ using BdqV2FileSinkObserver = void (*)(
 // small logical header/payload writes into SD-friendly physical writes.
 class BdqV2FileSink final : public BdqV2ByteSink {
 public:
-  explicit BdqV2FileSink(File& file) : file_(file) {}
+  using FlushCheck = bool (*)(void*);
+  explicit BdqV2FileSink(File& file, FlushCheck flushCheck = nullptr, void* context = nullptr)
+      : file_(file), flushCheck_(flushCheck), flushContext_(context) {}
 
   void configure(
       uint8_t* buffer,
@@ -94,7 +96,7 @@ public:
     if (!file_) return false;
     if (!flushBuffer_()) return false;
     const uint32_t startedUs = micros();
-    file_.flush();
+    const bool persisted = flushCheck_ ? flushCheck_(flushContext_) : flushUnchecked_();
     const uint32_t durationUs = static_cast<uint32_t>(micros() - startedUs);
     ++stats_.fileFlushCalls;
     stats_.flushTimeTotalUs += durationUs;
@@ -102,13 +104,14 @@ public:
       stats_.flushTimeMaximumUs = durationUs;
     }
     observe_(BdqV2FileSinkOperation::FileFlush, startedUs, durationUs, 0);
-    return true;
+    return persisted;
   }
 
   const BdqV2FileSinkStats& stats() const { return stats_; }
   size_t bufferedBytes() const { return bufferedBytes_; }
 
 private:
+  bool flushUnchecked_() { file_.flush(); return true; } // Existing bench/legacy adapters.
   bool writePhysical_(const uint8_t* data, size_t length) {
     const uint32_t startedUs = micros();
     const size_t written = file_.write(data, length);
@@ -141,6 +144,8 @@ private:
   }
 
   File& file_;
+  FlushCheck flushCheck_ = nullptr;
+  void* flushContext_ = nullptr;
   uint8_t* buffer_ = nullptr;
   size_t bufferCapacity_ = 0;
   size_t bufferedBytes_ = 0;

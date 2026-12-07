@@ -1,4 +1,5 @@
 #include "RecordingStoragePath.h"
+#include "StoragePersistence.h"
 #if BODAQS_PRODUCTION_RECORDING
 #include "SdWriteBatch.h"
 #include <atomic>
@@ -54,7 +55,9 @@ extern "C" esp_err_t __real_sdmmc_write_sectors(sdmmc_card_t*, const void*, size
 extern "C" esp_err_t __wrap_sdmmc_write_sectors(sdmmc_card_t* card, const void* data, size_t sector, size_t count) {
   using namespace RecordingStoragePath;
   const auto driver = [card](const void* source, size_t start, size_t sectors) {
-    return __real_sdmmc_write_sectors(card, source, start, sectors);
+    const auto result = __real_sdmmc_write_sectors(card, source, start, sectors);
+    if (result != ESP_OK) StoragePersistence::noteDriverFailure();
+    return result;
   };
   const bool suitable = esp_ptr_dma_capable(data) && !(reinterpret_cast<uintptr_t>(data) & 3u);
   const bool stage = owner.load(std::memory_order_acquire) == xTaskGetCurrentTaskHandle() &&

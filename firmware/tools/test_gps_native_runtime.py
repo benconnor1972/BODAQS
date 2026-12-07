@@ -27,6 +27,7 @@ def main():
         arduino=(root/'test/stubs/Arduino.h').read_text()
         arduino=arduino.replace('class String {\npublic:', 'class String {\npublic:\n    void replace(const char* from,const char* to) {\n      const size_t n=strlen(from);if(!n) return;\n      String result;\n      for(size_t i=0;i<len_;) {\n        if(i+n<=len_ && memcmp(buf_+i,from,n)==0) {result+=to;i+=n;}\n        else {result+=buf_[i];++i;}\n      }\n      *this=result;\n    }\n')
         (folder/'Arduino.h').write_text(arduino)
+        (folder/'esp_timer.h').write_text('#pragma once\n#include <cstdint>\nint64_t esp_timer_get_time();\n')
         (folder/'freertos').mkdir()
         (folder/'freertos/FreeRTOS.h').write_text('''#pragma once
 #include <cstdint>
@@ -86,7 +87,7 @@ inline void heap_caps_free(void* p){if(p)--GpsRuntime::liveAllocations;free(p);}
         path=folder/'gps.bdq'
         path.write_bytes(FILE_HEADER.pack(FILE_MAGIC_V2,2,0,FILE_HEADER.size,0,0,0)+b''.join([
             _json_chunk(1,0,{**_metadata(),'stream_count':2}),_json_chunk(2,1,catalog),
-            _chunk(3,2,_stream_data(1,16,[_primary_record(0,1000,0)],[])),
+            _chunk(3,2,_stream_data(1,16,[_primary_record(0,1000,0),_primary_record(1,1000000000,0)],[])),
             _chunk(3,3,_stream_data(2,64,[rows[i:i+64] for i in range(0,len(rows),64)],[]))]))
         session=load_bdq_session(path)
         raw=session['stream_dfs']['gps_native'];engineering=session['stream_dfs']['gps_native_engineering']
@@ -95,6 +96,10 @@ inline void heap_caps_free(void* p){if(p)--GpsRuntime::liveAllocations;free(p);}
         assert engineering.longitude.iloc[0]==115.8612345
         assert engineering.latitude.iloc[1:2].isna().all()
         assert engineering.receiver_unix_seconds.iloc[1:].isna().all()
+        from bodaqs_analysis.widgets.gps_data import extract_gps_view_data
+        view=extract_gps_view_data(session)
+        assert view is not None and view.source_stream_name=='gps_native_engineering'
+        assert view.route_df.latitude_deg.iloc[0]==-31.9512345
     print('GPS startup task/UART failures, diagnostic compatibility, cleanup/retry, actual receiver adapter, preview, STOP/restart and normal import passed')
 
 if __name__=='__main__':main()

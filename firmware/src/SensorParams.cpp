@@ -43,6 +43,11 @@ void ParamStore::clear() {
   text[0] = '\0';
 }
 
+void ParamPack::copyTo(ParamStore& destination) const {
+  if (impl_) destination = *asStore(impl_);
+  else destination.clear();
+}
+
 const char* ParamStore::keyAt(uint8_t index) const {
   return index < count && slots[index].keyOffset < used
       ? text + slots[index].keyOffset : nullptr;
@@ -186,11 +191,15 @@ bool ParamPack::getFloat(const char* key, double& out) const {
 }
 
 bool ParamPack::set(const char* key, const String& value) {
+  return set(key, value.c_str());
+}
+
+bool ParamPack::set(const char* key, const char* value) {
   // cast the bound opaque pointer back to ParamStore (non-const so we can write)
   ParamStore* st = const_cast<ParamStore*>(reinterpret_cast<const ParamStore*>(impl_));
   if (!st || !key || !*key) return false;
 
-  return st->set(key, value.c_str());
+  return st->set(key, value);
 }
 
 bool ParamPack::setInt(const char* key, long v) {

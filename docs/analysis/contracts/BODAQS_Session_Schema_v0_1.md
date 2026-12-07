@@ -9,6 +9,8 @@ mandatory. This is a BODAQS analysis representation, not a required output inter
 for an independent reader; see the [BDQ integration guide](../../interchange/bdq/BDQ_Integration_Guide.md).
 
 
+> Profile recordings use the additive [native Session contract v1](BODAQS_Native_Session_Contract_v1.md). The historical contract below retains its original meaning.
+
 This document defines the **v0 Session data model and contract** for the BODAQS JupyterLab analysis pipeline.
 It captures the agreed structure, invariants, and intent for how session data flows through macro and micro analysis.
 

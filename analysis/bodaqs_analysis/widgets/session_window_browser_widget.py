@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
+from ..native_streams import is_native, consumer_frame, user_marks
 import ipywidgets as W
 from IPython.display import display, clear_output, Javascript
 
@@ -52,6 +53,8 @@ from bodaqs_analysis.widgets.session_window_data import (
     build_event_type_pair_options,
     compute_detail_y_range,
     derive_signal_options,
+    native_signal_runs,
+    native_plot_extent,
     load_optional_df,
     merge_events_metrics,
     require_session,
@@ -486,7 +489,7 @@ def make_session_window_browser_widget_for_loader(
         if not bool(w_show_marks.value):
             return
 
-        df_ = state.get("df")
+        df_ = user_marks(state["session"]) if is_native(state.get("session") or {}) else state.get("df")
         if df_ is None or df_.empty:
             return
 
@@ -609,6 +612,10 @@ def make_session_window_browser_widget_for_loader(
         except Exception:
             full_range = None
 
+        if is_native(state["session"]):
+            full_range, state["detail_y_range"] = native_plot_extent(
+                state["session"], tuple(map(str, _coerce_list(w_detail_signals.value))))
+
         prev_range = None
         if preserve_current_window:
             try:
@@ -640,9 +647,20 @@ def make_session_window_browser_widget_for_loader(
 
             for sig in sel:
                 y = _to_numeric_series(df_plot, sig).to_numpy(dtype=float)
+                signal_time = t
+                if is_native(state["session"]):
+                    parts = []
+                    for run in native_signal_runs(state["session"], sig):
+                        if w_detail_autodown.value and len(run) > detail_max_points:
+                            run = run.iloc[_downsample_indices_min_max(
+                                run, value_cols=[sig], max_points=detail_max_points)]
+                        parts.extend([run, pd.DataFrame({time_col: [np.nan], sig: [np.nan]})])
+                    plotted = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame({time_col: [], sig: []})
+                    signal_time = plotted[time_col].to_numpy(dtype=float)
+                    y = plotted[sig].to_numpy(dtype=float)
                 fig.add_trace(
                     go.Scatter(
-                        x=t,
+                        x=signal_time,
                         y=y,
                         mode="lines",
                         name=sig,
@@ -681,11 +699,15 @@ def make_session_window_browser_widget_for_loader(
 
     def _refresh_all_for_session(session_key: str):
         sess = _load_session(session_key)
-        df_ = sess["df"]
+        df_ = sess.get("df", pd.DataFrame())
         state["session"] = sess
         state["df"] = df_
 
         _rebuild_signal_dropdowns(sess)
+        if is_native(sess):
+            selected=tuple(map(str, _coerce_list(w_detail_signals.value)))
+            df_=consumer_frame(sess,selected[0],selected) if selected else pd.DataFrame({time_col: []})
+            state["df"]=df_
 
         ev = _load_events_for_session(session_key)
         met = _load_metrics_for_session(session_key)
@@ -741,6 +763,9 @@ def make_session_window_browser_widget_for_loader(
             return
 
         sel = tuple(map(str, _coerce_list(w_detail_signals.value)))
+        if is_native(state.get("session") or {}):
+            df_=consumer_frame(state["session"],sel[0],sel) if sel else pd.DataFrame({time_col: []})
+            state["df"]=df_
         state["detail_y_range"] = compute_detail_y_range(df_, sel)
 
         _apply_all_traces(df_)

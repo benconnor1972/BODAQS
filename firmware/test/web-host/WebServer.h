@@ -21,6 +21,10 @@ public:
 };
 class WebServer {
 public:
+  explicit WebServer(int = 80) {}
+  virtual ~WebServer() = default;
+  virtual size_t _currentClientWrite(const char*, size_t length) {return length;}
+  virtual size_t _currentClientWrite_P(const char*, size_t length) {return length;}
   int code=0;
   String body,path;
   std::map<std::string,String> arguments,headers;
@@ -37,7 +41,7 @@ public:
   Client client(){return {&closed};}
   int clientContentLength() const {return declaredLength;}
   HTTPRaw& raw() {return rawIncoming;}
-  void close() {closed=true;}
+  virtual void close() {closed=true;}
   void on(const char* path,HTTPMethod method,std::function<void()> request,std::function<void()> upload={}) {routes[std::string(path)+char('0'+method)]={method,request,upload};}
   void addHandler(RequestHandler* handler) {handlers.emplace_back(handler);}
   void sendHeader(const String& name,const String& value) {headers[name.c_str()]=value;}

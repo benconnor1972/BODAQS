@@ -43,7 +43,7 @@ def reconstruct_gps(catalog, frames):
         if derived_key in frames:
             warnings.append(f'gps_raw_only:{key}:stream_key_collision')
             continue
-        derived = frame.loc[:, [c for c in ('time_s', 'sequence', 'native_tick', 'status_flags',
+        derived = frame.loc[:, [c for c in ('time_s', 'clock_epoch', 'continuity_segment', 'sequence', 'native_tick', 'status_flags',
                                             'receiver_flags', 'fix_type', 'satellites', 'receiver_tow_ms') if c in frame]].copy()
         flags = frame.receiver_flags.astype('uint64')
         have = (flags & 1) != 0

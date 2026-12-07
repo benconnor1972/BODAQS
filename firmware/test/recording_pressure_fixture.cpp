@@ -51,4 +51,11 @@ int main() {
  resetStorage();resetAcquisition(789,1);
  assert(!triggered.load() && !storage.frozen && !storage.operations.count);
  assert(acquisition.context==789 && !acquisition.gaps.count);
+ {
+  bool persisted=false;
+  File failedFile;
+  BdqV2FileSink checked(failedFile,[](void* context){return *static_cast<bool*>(context);},&persisted);
+  assert(!checked.flush());
+  persisted=true;assert(checked.flush());
+ }
 }

@@ -15,6 +15,8 @@
 #include <algorithm>
 #include <cassert>
 #include "RecordingLifecycle.h"
+#include "CalibrationActivity.h"
+#include "SensorCaptureChoice.h"
 #include "CpuOccupancy.h"
 struct SensorConfigEdit {
   inline static bool pending=false;
@@ -25,6 +27,7 @@ struct SensorConfigEdit {
 #define TRACE(...) do {} while (0)
 #define LOGGING_LOGI(...) do {} while (0)
 #define LOGGING_LOGW(...) do {} while (0)
+#define LOGGING_LOGE(...) do {} while (0)
 #define RTC_LOGW(...) do {} while (0)
 
 enum class LogFormat { BodaqsStandard, BodaqsCompactBinary, BodaqsMultiStreamBinary };
@@ -32,6 +35,7 @@ struct LoggerConfig {
   SensorSpec sensors[MAX_SENSORS];
   ParamStore stores[MAX_SENSORS];
   uint8_t sensorN = 0;
+  char recordingProfileId[37]{},recordingProfileName[32]{};
   uint16_t sampleRateHz = 500;
   LogFormat logFormat = LogFormat::BodaqsStandard;
   uint8_t sensorCount() const { return sensorN; }
@@ -96,6 +100,7 @@ namespace SensorManager {
   void onLoggingStop() { events.push_back("sensor_stop"); }
   void onLoggingFinalized() { events.push_back((phaseIs_(LifecycleState::Stopping) || phaseIs_(LifecycleState::Finalizing)) ? "finalize_locked" : "finalize"); }
   uint8_t sessionExcludedCount() { return excludedSensors; }
+  uint32_t sessionSourceFailureMask(){return 0;}
   uint8_t activeCount() { return 2; }
   size_t pendingLoggingRows() { return 0; }
 }
@@ -103,6 +108,7 @@ namespace SensorManager {
 class ConfigManager {
 public:
   static LoggerConfig s_cfg;
+  static bool usesProfileDocument(){return g_cfg.recordingProfileId[0];}
   static bool migrationRequired;
   static bool migrationPending() { return migrationRequired; }
   static String configurationBlocker() { return migrationRequired?"Migration required":""; }
@@ -116,6 +122,7 @@ public:
   }
   static bool setLogFormat(LogFormat, bool persist = true);
 };
+char s_configurationProblem[160]{};
 LoggerConfig ConfigManager::s_cfg;
 bool ConfigManager::migrationRequired=false;
 // PRODUCTION_FORMAT
@@ -149,6 +156,9 @@ namespace AnalogInputManager {
 namespace I2CManager { void resetRecoveryStats() {} }
 namespace WebServerManager { bool isRunning() { return false; } void stop() {} }
 namespace WiFiManager { void suspendForLogging() {} void resumeAfterLogging() { events.push_back("wifi_resume"); } }
+int64_t esp_timer_get_time(){return int64_t(millis())*1000;}
+bool StorageManager_recordAcquisitionStart(uint64_t){return true;}
+bool StorageManager_recordAcquisitionStop(uint64_t,uint32_t){return true;}
 bool RTCManager_hasValidTime() { return true; }
 uint64_t RTCManager_getEpochMs() { return 100000; }
 namespace DisplayManager { void prepareLoggingScreen(uint16_t, uint8_t) { events.push_back("screen"); } }
@@ -192,6 +202,7 @@ namespace LoggingManager {
   bool isStarting();
   void cancelStart();
   bool configurationLocked();
+  bool recordingOrHandoffBusy();
   void loop();
   enum class StartFailureHint { None, RestartNow, ConfigConflict };
   enum class StopReason : uint8_t { None, UserRequest, AnalogRailFault, SleepRequest, SdCardRemoved, StartFailure, Unspecified, StorageFailure, StorageUnresponsive };
@@ -223,6 +234,9 @@ uint32_t s_intervalUs;
 uint64_t s_t0UnixUs, s_sampleCount;
 void captureStopContext_(LoggingManager::StopReason reason, const char*) { s_stopContext.reason = reason; }
 namespace LoggingManager { void completeStorageStart(); void finishStorageStop(); }
+#if BODAQS_PRODUCTION_RECORDING
+static uint32_t profileRuntimeFailureMask_();
+#endif
 // PRODUCTION_START
 
 enum ButtonEvent { BUTTON_PRESSED, BUTTON_RELEASED, BUTTON_HELD, BUTTON_CLICK };

@@ -1,6 +1,10 @@
 #include "JsonHttpResponse.h"
 #include "Routes_Config.h"
+#include "Routes_Profiles.h"
+#include "ConfigurationProtocol.h"
+#include "RecordingProfileService.h"
 #include "ConfigManager.h"
+#include "RecordingProfileStorage.h"
 #include "CanImuCapture.h"
 #include "SensorManager.h"
 #include "SensorRegistry.h"
@@ -9,6 +13,7 @@
 #include "LoggingManager.h"
 #include "UploadModeManager.h"
 #include "StorageFilesystem.h"
+#include "StorageManager.h"
 #include "WiFiManager.h"
 #include "PowerManager.h"
 #include "FirmwareInfo.h"
@@ -26,17 +31,25 @@ void reply(WebServer& server, int code, JsonDocument& document) {
 void state(WebServer& server) {
   // Background browser polling must not keep Wi-Fi or the logger awake.
   JsonDocument document;
-  document["schema"]="bodaqs.web.state.v1"; document["api_version"]=1;
+  document["schema"]=ConfigurationProtocol::stateSchema; document["api_version"]=1;
+  document["config_api_version"]=ConfigurationProtocol::version;
   auto capabilities=document["capabilities"].to<JsonArray>();
-  for(const char* name : {"config","sensors","files","orientation"}) capabilities.add(name);
+  for(const char* name : {"config","sensors","files","orientation","recording_profiles"}) capabilities.add(name);
   const auto wifi=WiFiManager::status();
   document["logger_name"]=ConfigManager::get().loggerName;
+  if (ConfigManager::usesProfileDocument()) {
+    auto profile=document["recording_profile"].to<JsonObject>();
+    profile["id"]=ConfigManager::get().recordingProfileId;
+    profile["name"]=ConfigManager::get().recordingProfileName;
+  }
   document["firmware_version"]=FirmwareInfo::version();
   document["ssid"]=wifi.ssid; document["ip"]=wifi.ip;
   document["wifi_mode"]=ConfigManager::wifiModeKey(wifi.mode);document["hostname"]=wifi.hostname;
   document["logging"]=LoggingManager::configurationLocked();
-  document["configuration_mutable"]=ConfigManager::configurationMutable() && !UploadModeManager::isActive();
+  document["configuration_mutable"]=ConfigManager::usesProfileDocument() ? ConfigManager::profileConfigurationMutable() : ConfigManager::configurationMutable();
+  document["files_mutable"]=ConfigManager::idleForStorageChanges() && !StorageManager_recordingIoPending() && StorageFilesystem::ownership().localAvailable();
   document["configuration_blocker"]=ConfigManager::configurationBlocker();
+  document["configuration_warning"]=RecordingProfiles::recoveryWarning();
   document["upload_mode"]=UploadModeManager::isActive();
   document["upload_exit_pending"]=UploadModeManager::exitPending();
   document["usb_enabled"]=UploadModeManager::usbEnabled();
@@ -52,7 +65,13 @@ void state(WebServer& server) {
   }
   document["storage_local"]=StorageFilesystem::ownership().localAvailable() && StorageFilesystem::card().cardType()!=CARD_NONE;
   document["sensor_count"]=ConfigManager::sensorCount();
-  document["application_pending"]=SensorConfigEdit::applicationPending();
+  document["application_pending"]=SensorConfigEdit::applicationPending() || ConfigManager::profileChangePending();
+  auto change = document["configuration_change"].to<JsonObject>();
+  change["operation"]=RecordingProfiles::changeOperation();
+  change["state"]=RecordingProfiles::changeStateKey(RecordingProfiles::changeState());
+  change["outcome"]=RecordingProfiles::commitOutcomeKey(RecordingProfiles::changeResult().outcome);
+  change["revision"]=RecordingProfiles::changeResult().revision;
+  change["message"]=RecordingProfiles::changeResult().detail;
   document["application_error"]=SensorConfigEdit::applicationError();
   document["configuration_issue"]=static_cast<unsigned>(LoggingManager::configurationIssue());
   document["configuration_detail"]=LoggingManager::configurationDetail();
@@ -110,6 +129,7 @@ void localOrientation(WebServer& server) {
 }
 
 void registerConfigRoutes(HttpFileSender::CheckedWebServer& server) {
+  registerProfileRoutes(server);
   CanImuCapture::registerRoutes(server);
   server.on("/api/ui/state",HTTP_GET,[&server](){state(server);});
   server.on("/api/ui/orientation",HTTP_POST,[&server](){localOrientation(server);});

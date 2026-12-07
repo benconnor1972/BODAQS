@@ -18,7 +18,7 @@ test('the app has no state inspector and requires a page reload after an uncerta
     }
     return new Response(JSON.stringify(path.startsWith('/api/ui/files')?
       {entries:[],total:0,next:-1,revision:'one'}:
-      {api_version:1,capabilities:['config','sensors','files','orientation'],configuration_mutable:true,storage_local:true,logger_name:'Bench',
+      {api_version:1,config_api_version:2,capabilities:['config','sensors','files','orientation','recording_profiles'],configuration_mutable:true,storage_local:true,logger_name:'Bench',
         restart_required:true,configuration_conflict:true,issues:[{sensor_name:'Fork',code:'missing'},{sensor_name:'<img>',code:'offline'}]}));
   };
   // Suppress the background polling and request watchdog timers during import.
@@ -50,12 +50,12 @@ test('saving shows progress then success, and active navigation follows the sens
   const saved={fetch:globalThis.fetch,setTimeout:globalThis.setTimeout};
   Object.assign(globalThis,{window:dom.window,document:dom.window.document,location:dom.window.location});
   let finishSave;
-  const state={api_version:1,capabilities:['config','sensors','files','orientation'],configuration_mutable:true,storage_local:true,
+  const state={api_version:1,config_api_version:2,capabilities:['config','sensors','files','orientation','recording_profiles'],configuration_mutable:true,storage_local:true,
     logger_name:'Bench',configuration_revision:'one',sample_rates:[100],sensor_types:[{type:'analog_pot',label:'Pot'}]};
   globalThis.fetch=async(path,options)=>{
-    if(options.method!=='GET')return new Promise(resolve=>{finishSave=()=>resolve(new Response(JSON.stringify({configuration_revision:'two'})));});
+    if(options.method!=='GET')return new Promise(resolve=>{finishSave=()=>resolve(new Response(JSON.stringify({accepted:true,applied:true,configuration_revision:'two'})));});
     let data=state;
-    if(path==='/api/v1/config')data={configuration_revision:'one',config:{logger_name:'Bench',sample_rate_hz:100,log_level:-1,wifi_networks:Array.from({length:5},()=>({ssid:''}))}};
+    if(path==='/api/config/v2/logger')data={configuration_revision:'one',config:{logger_name:'Bench',sample_rate_hz:100,log_level:-1,wifi_networks:Array.from({length:5},()=>({ssid:''}))}};
     else if(path.includes('sensor-types'))data={sensor_types:[{params:[]}]};
     else if(path.startsWith('/api/v1/sensor?'))data={configuration_revision:'one',sensor:{name:'Fork',type:'analog_pot',provider:'local',params:{}}};
     return new Response(JSON.stringify(data));

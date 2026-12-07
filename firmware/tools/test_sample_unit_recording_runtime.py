@@ -28,10 +28,10 @@ def main():
             str(common / 'bodaqs_imu_disabled.c'), str(common / 'bodaqs_control.c'),
             '-o', str(producer)], check=True)
         subprocess.run([str(producer)], env=dict(os.environ, BODAQS_NODE_FIXTURE_OUT=str(wire)), check=True)
-        subprocess.run([args.compiler, '-std=c++17', '-DBODAQS_SPI_MEASUREMENT_V3=1',
+        subprocess.run([args.compiler, '-std=c++17', '-DBODAQS_SPI_MEASUREMENT_V3=1', '-DBODAQS_PROFILE_FIXTURE=1',
             '-Wall', '-Wextra', '-Werror', '-I', str(firmware / 'src'), '-I', str(common),
             str(firmware / 'test/node_master_bdq_fixture.cpp'),
-            *[str(firmware / 'src' / name) for name in ('RemoteImuStream.cpp', 'BdqV2Catalog.cpp', 'BdqV2Writer.cpp')],
+            *[str(firmware / 'src' / name) for name in ('RecordingSessionEvidence.cpp', 'RemoteImuStream.cpp', 'BdqV2Catalog.cpp', 'BdqV2Writer.cpp')],
             *[str(common / name) for name in ('bodaqs_master_service.c', 'bodaqs_master_protocol.c',
                                            'bodaqs_control.c', 'bodaqs_control_exchange.c')],
             '-o', str(consumer)], check=True)
@@ -47,7 +47,29 @@ def main():
         from bodaqs_analysis.io_bdq import read_bdq, STREAM_DATA_HEADER_STRUCT
         # Corrupt accepted sample bytes, then recompute the BDQ chunk CRC. The
         # retained master checksum must still reject the altered readings.
+        from bodaqs_analysis.pipeline import load_bdq_session
+        from bodaqs_analysis.model import validate_session
+        native = load_bdq_session(bdq)
+        validate_session(native)
+        assert native['df'].empty and native['meta']['measurement_status'] == 'untimed'
+        assert len(native['stream_dfs']['can0_imu6_samples']) == 65
+        assert 'primary' not in native['stream_dfs']
         saved = bdq.read_bytes()
+        # Unit evidence without timing definitions remains measurement evidence,
+        # even when no complete verified-axis view can be reconstructed.
+        prefix, cursor, ordinal = bytearray(saved[:32]), 32, 0
+        while cursor < len(saved):
+            _, _, kind, _, length, _ = struct.unpack_from('<4sHHIII', saved, cursor)
+            block = bytearray(saved[cursor:cursor+20+length])
+            if not (kind == 3 and struct.unpack_from('<H', block, 20)[0] == 3):
+                struct.pack_into('<I', block, 8, ordinal)
+                prefix.extend(block); ordinal += 1
+            cursor += 20+length
+        bdq.write_bytes(prefix)
+        incomplete = load_bdq_session(bdq)
+        assert not incomplete['stream_dfs']['can0_imu6'].empty
+        assert incomplete['meta']['measurement_status'] == 'untimed'
+        bdq.write_bytes(saved)
         damaged = bytearray(saved)
         cursor = 32
         while cursor < len(damaged):

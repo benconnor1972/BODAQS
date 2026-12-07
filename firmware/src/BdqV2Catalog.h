@@ -27,9 +27,9 @@ struct BdqV2CatalogStatusFlag {
 
 struct BdqV2StreamDescriptor {
   BdqV2StreamSource source;
-  char streamKey[40] {};
+  char streamKey[64] {};
   char streamKind[20] {"regular"};
-  char sensorId[32] {};
+  char sensorId[37] {};
   char transport[24] {};
   char clockId[56] {};
   char clockRelation[24] {"independent"};
@@ -45,6 +45,8 @@ struct BdqV2StreamDescriptor {
   const char* acquisitionDetailsJson = nullptr;
 
   uint8_t nativeTickBits = 32;
+  // Runtime-only index for loss counters; stable file identity is sensorId.
+  uint8_t configuredSensorIndex = UINT8_MAX;
   uint32_t nominalTickPeriodNumeratorUs = 1;
   uint32_t nominalTickPeriodDenominator = 1;
   uint32_t nominalSampleRateNumeratorHz = 0;
@@ -68,7 +70,7 @@ namespace BdqV2Catalog {
 size_t measure(
     const char* sourceDeviceId,
     const BdqV2StreamDescriptor* streams,
-    size_t streamCount);
+    size_t streamCount, bool profileSemantics = false);
 
 // Writes a compact JSON catalog and a trailing NUL. jsonLength excludes the
 // NUL and is suitable for BdqV2Writer::begin().
@@ -78,7 +80,7 @@ bool write(
     size_t streamCount,
     char* destination,
     size_t capacity,
-    size_t& jsonLength);
+    size_t& jsonLength, bool profileSemantics = false);
 
 }  // namespace BdqV2Catalog
 

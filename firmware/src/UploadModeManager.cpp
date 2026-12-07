@@ -6,6 +6,7 @@
 #include "StorageManager.h"
 #include "LoggingManager.h"
 #include "UsbDriveManager.h"
+#include "ConfigManager.h"
 
 #define UPLOAD_LOGI(...) LOGI_TAG("Upload", __VA_ARGS__)
 #define UPLOAD_LOGW(...) LOGW_TAG("Upload", __VA_ARGS__)
@@ -33,7 +34,7 @@ bool UploadModeManager::isActive() {
 }
 
 bool UploadModeManager::canEnter() {
-  return !loggingActive_();
+  return !loggingActive_() && !ConfigManager::profileChangePending();
 }
 
 bool UploadModeManager::enter() {

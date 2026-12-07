@@ -1,3 +1,5 @@
+#include <new>
+#include "As5600RecoverySettings.h"
 #include "StartupLog.h"
 #include "AS5600StringPotI2C.h"
 
@@ -279,6 +281,9 @@ void AS5600StringPotI2C::recordRuntimeEvent_(SensorRuntimeEventType type) const 
 
 void AS5600StringPotI2C::updateReadTransition_(bool readOk) const {
   if (!readOk) {
+#if BODAQS_PRODUCTION_RECORDING
+    if(m_asyncLoggingActive)noteRecordingFailure();
+#endif
     ++m_runtimeReadFailureStreak;
     if (m_runtimeReadFailureStreak > m_runtimeDiagnostics.readFailureStreakMax) {
       m_runtimeDiagnostics.readFailureStreakMax = m_runtimeReadFailureStreak;
@@ -935,6 +940,11 @@ bool AS5600StringPotI2C::readDeviceConfig_() const {
 }
 
 bool AS5600StringPotI2C::maybeRefreshDeviceConfig_() const {
+#if BODAQS_PRODUCTION_RECORDING
+  // Only the verified recovery path may read settings during this session.
+  // Ordinary refresh must never redefine the expected acquisition settings.
+  if(m_asyncLoggingActive)return m_deviceConfigReadOk;
+#endif
   if (m_deviceConfigReadOk) return true;
   const uint32_t now = millis();
   if (m_nextDeviceConfigReadMs != 0 &&
@@ -1116,6 +1126,12 @@ bool AS5600StringPotI2C::acquireAsyncSample_() const {
   snapshot.acquiredUs = m_lastRawAcquiredUs != 0
       ? m_lastRawAcquiredUs
       : (uint64_t)esp_timer_get_time();
+#if BODAQS_PRODUCTION_RECORDING
+  const bool recovered=snapshot.readOk && m_runtimeReadFailureActive;
+  if(recovered && !verifyAs5600Recovery([this](){return readDeviceConfig_();},m_configConf,m_configZpos,m_configMpos,m_configMang)) {
+    snapshot.readOk=false;snapshot.reused=true;m_deviceConfigReadOk=false;
+  }
+#endif
   updateReadTransition_(snapshot.readOk);
 
   if (m_includeAngleColumn) {
@@ -1134,8 +1150,8 @@ bool AS5600StringPotI2C::acquireAsyncSample_() const {
   auxiliary.magnitude=snapshot.magnitude;auxiliary.readFailures=snapshot.readFailures;
   auxiliary.diagnosticFailures=snapshot.diagnosticReadFailures;
   auxiliary.validity=(snapshot.readOk?1:0)|(snapshot.haveAngle?2:0)|(snapshot.haveDiagnostics?4:0)|(snapshot.reused?8:0);
-  publishI2CCountObservation(snapshot.wrapped,static_cast<uint32_t>(snapshot.readOk?snapshot.acquiredUs:esp_timer_get_time()),
-      snapshot.readOk?0:0x20,snapshot.seq,auxiliary);
+  publishI2CCountObservation(snapshot.wrapped,static_cast<uint64_t>(snapshot.readOk?snapshot.acquiredUs:esp_timer_get_time()),
+      snapshot.readOk?(recovered?BdqV2Format::DiscontinuityBefore|BdqV2Format::SourceRecoveryBefore:0):0x20,snapshot.seq,auxiliary);
 #endif
   return snapshot.readOk;
 }
@@ -1382,11 +1398,13 @@ const ParamDef* AS5600StringPotI2C::paramDefs(size_t& count) {
   return defs;
 }
 
-Sensor* AS5600StringPotI2C::create(const char* instanceName, const ParamPack& params, bool mutedDefault) {
+Sensor* AS5600StringPotI2C::create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure) {
+  if (failure) *failure = SensorCreationFailure::None;
   Params p;
   loadParamsFromPack_(p, instanceName, params);
 
-  auto* obj = new AS5600StringPotI2C(p);
+  auto* obj = new(std::nothrow) AS5600StringPotI2C(p);
+  if (!obj) { if (failure) *failure = SensorCreationFailure::Allocation; return nullptr; }
   obj->setMuted(mutedDefault);
   return obj;
 }

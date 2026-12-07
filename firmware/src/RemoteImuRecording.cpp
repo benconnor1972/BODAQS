@@ -141,7 +141,7 @@ bool configure(const SensorSpec& chosen,uint64_t sharedRecord,uint64_t sharedCon
   record=sharedRecord;recordContext=sharedContext;
   b.profileId=Lsm6dso32xConfig::profileId(chosen);
   b.recording=record;b.context=sharedContext;std::memcpy(b.effective,endpoint.effective,192);
-  String text="frame_imu_001";chosen.params.get("imu_id",text);std::snprintf(b.sensorId,sizeof b.sensorId,"%s",text.c_str());
+  String text="frame_imu_001";chosen.params.get("imu_id",text);if(chosen.metadata && chosen.metadata->stableId.length())text=chosen.metadata->stableId;std::snprintf(b.sensorId,sizeof b.sensorId,"%s",text.c_str());
   text="";chosen.params.get("mount_point",text);std::snprintf(b.mountPoint,sizeof b.mountPoint,"%s",text.c_str());
   text="";chosen.params.get("calibration_ref",text);std::snprintf(b.calibrationRef,sizeof b.calibrationRef,"%s",text.c_str());
   text="frame";chosen.params.get("domain",text);std::snprintf(b.domain,sizeof b.domain,"%s",text.c_str());

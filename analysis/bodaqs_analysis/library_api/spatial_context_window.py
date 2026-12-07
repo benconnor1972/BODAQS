@@ -58,7 +58,10 @@ def get_spatial_context_window(
     if not store.session_dir(run_id, session_id).exists():
         raise SessionNotFoundError(details={"run_id": run_id, "session_id": session_id})
     path = store.path_session_stream_df(run_id, session_id, SPATIAL_CONTEXT_STREAM_NAME)
-    if not path.exists():
+    session_meta = _read_json_object(store.path_session_meta(run_id, session_id))
+    declared = session_meta.get("secondary_streams", {})
+    retired = session_meta.get("data_layout") == "native_multistream_v1" and SPATIAL_CONTEXT_STREAM_NAME not in declared
+    if retired or not path.exists():
         raise TimeseriesUnavailableError(
             "Spatial-context stream was not found.",
             details={"run_id": run_id, "session_id": session_id},

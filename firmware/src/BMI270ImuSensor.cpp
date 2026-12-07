@@ -1,3 +1,4 @@
+#include <new>
 #include "BMI270ImuSensor.h"
 
 #include <Arduino.h>
@@ -966,7 +967,7 @@ bool BMI270ImuSensor::prepareLoggingStart(
         (unsigned)params_.busIndex,
         (unsigned)params_.address);
     if (error && errorCapacity) error[0] = '\0';
-    return true;
+    return !config.recordingProfileId[0];
   }
   sessionAvailable_ = true;
   BMI270_SENSOR_LOGI(
@@ -983,7 +984,7 @@ bool BMI270ImuSensor::prepareLoggingStart(
 
 bool BMI270ImuSensor::startLoggingSession(char* error, size_t errorCapacity) {
   if (muted_) return true;
-  if (!sessionAvailable_ || !initializationHealthy_()) return true;
+  if (!sessionAvailable_ || !initializationHealthy_()) return false;
   bdqV2TimingSampler_.reset();
   bdqV2Observations_.clear();
   bdqV2TimingObservationDrops_ = 0;
@@ -992,12 +993,12 @@ bool BMI270ImuSensor::startLoggingSession(char* error, size_t errorCapacity) {
     initialized_ = false;
     sessionAvailable_ = false;
     BMI270_SENSOR_LOGW(
-        "session start failed; continuing without IMU data sensor=%s bus=%u address=0x%02X\n",
+        "session start failed; excluding IMU data sensor=%s bus=%u address=0x%02X\n",
         params_.name,
         (unsigned)params_.busIndex,
         (unsigned)params_.address);
     if (error && errorCapacity) error[0] = '\0';
-    return true;
+    return false;
   }
   return true;
 }
@@ -1118,7 +1119,7 @@ bool BMI270ImuSensor::captureImuOrientation(
     ImuOrientationCalibration& out,
     char* error,
     size_t errorCapacity) {
-  if(!ConfigManager::configurationMutable()) return fail_(error,errorCapacity,"Configuration locked");
+  if(!ConfigManager::calibrationOperationMutable(params_.name)) return fail_(error,errorCapacity,"Configuration locked");
   out = ImuOrientationCalibration{};
   out.plane = plane;
   out.normalSign = normalSign;
@@ -1302,7 +1303,7 @@ bool BMI270ImuSensor::saveImuOrientation(
       "orient_accel_mean_g", "orient_accel_std_g",
       "orient_gyro_std_dps", "orient_gyro_max_dps", "orient_roll_deg",
   };
-  if(!ConfigManager::configurationMutable()) return fail_(error,errorCapacity,"Configuration locked");
+  if(!ConfigManager::calibrationOperationMutable(params_.name)) return fail_(error,errorCapacity,"Configuration locked");
   char epoch[24];
   snprintf(epoch,sizeof(epoch),"%llu",static_cast<unsigned long long>(calibration.capturedAtUnixMs));
   const String values[] = {
@@ -1502,7 +1503,8 @@ const ParamDef* BMI270ImuSensor::paramDefs(size_t& count) {
 Sensor* BMI270ImuSensor::create(
     const char* instanceName,
     const ParamPack& params,
-    bool mutedDefault) {
+    bool mutedDefault, SensorCreationFailure* failure) {
+  if (failure) *failure = SensorCreationFailure::None;
   Params parsed;
   loadParams_(parsed, instanceName, params);
   const BMI270Profile::NativeProfile* profile =
@@ -1517,9 +1519,11 @@ Sensor* BMI270ImuSensor::create(
       (parsed.orientation.accepted &&
        !ImuOrientation::validateMatrix(parsed.orientation.matrix))) {
     BMI270_SENSOR_LOGW("refusing invalid configuration for sensor=%s\n", parsed.name);
+    if (failure) *failure = SensorCreationFailure::InvalidConfiguration;
     return nullptr;
   }
-  auto* sensor = new BMI270ImuSensor(parsed);
+  auto* sensor = new(std::nothrow) BMI270ImuSensor(parsed);
+  if (!sensor) { if (failure) *failure = SensorCreationFailure::Allocation; return nullptr; }
   sensor->setMuted(mutedDefault);
   return sensor;
 }

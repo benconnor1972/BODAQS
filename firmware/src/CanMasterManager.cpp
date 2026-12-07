@@ -6,6 +6,7 @@
 #include <esp_timer.h>
 #endif
 #include "CanMasterManager.h"
+#include "CalibrationActivity.h"
 #include "ImuFlowDiagnostics.h"
 #include "ControlPollingDiagnostics.h"
 #include "../can-fd/common/transport/bodaqs_spi_bench.h"
@@ -129,7 +130,7 @@ bool desiredDisabled_(uint8_t address) {
         assignment.provider.index != address || assignment.kind != SensorAssignment::Kind::NodeImu) continue;
     bool muted = spec.mutedDefault;
     (void)SensorManager::getMuted(i, muted);
-    if (!muted) return false;
+    if (!muted || CalibrationActivity::owns(i)) return false;
   }
   return true;
 }
@@ -144,7 +145,7 @@ bool desiredEnabled_(uint8_t address) {
        assignment.kind!=SensorAssignment::Kind::NodeImu) continue;
     ++owners; bool muted=spec.mutedDefault; (void)SensorManager::getMuted(i,muted);
     char error[128];
-    enabled=!muted && spec.type==SensorType::LSM6DSO32XImu && Lsm6dso32xConfig::validateSpec(spec,error,sizeof(error));
+    enabled=(!muted || CalibrationActivity::owns(i)) && spec.type==SensorType::LSM6DSO32XImu && Lsm6dso32xConfig::validateSpec(spec,error,sizeof(error));
   }
   return owners==1 && enabled;
 }

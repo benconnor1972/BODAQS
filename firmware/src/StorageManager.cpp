@@ -1,3 +1,4 @@
+#include "RecordingSessionEvidence.h"
 #include "RecordingFeatures.h"
 #include "ResourceDiagnostics.h"
 #include <errno.h>
@@ -6,6 +7,8 @@
 #include "StoragePathProbe.h"
 #include "RecordingStoragePath.h"
 #include "StorageManager.h"
+#include "RecordingProfileService.h"
+#include "StorageFilesystem.h"
 #include "RecordingReadiness.h"
 #include "RemoteImuRecording.h"
 #include "AcquisitionControl.h"
@@ -88,8 +91,10 @@ static inline bool isSdmmcBackend() {
   return s_storage && (s_storage->type == board::StorageType::SDMMC);
 }
 
-static File logFileMMC;
-static BdqV2FileSink s_bdqV2FileSink(logFileMMC);
+static StorageFilesystem::CheckedFile logFileMMC;
+static BdqV2FileSink s_bdqV2FileSink(logFileMMC, [](void* context) {
+  return static_cast<StorageFilesystem::CheckedFile*>(context)->flushChecked();
+}, &logFileMMC);
 static BdqV2Writer s_bdqV2Writer;
 static BdqV2PrimaryStreamSchema s_bdqV2PrimarySchema;
 static DynamicSpscRecordQueue s_bdqV2PrimaryQueue;
@@ -237,6 +242,16 @@ static uint16_t  s_qTail  = 0;
 static uint16_t  s_qCount = 0;
 static uint16_t  s_qMax   = 0;
 static uint32_t  s_samplesDropped = 0;
+static RecordingSessionEvidence s_sessionEvidence;
+static std::atomic<bool> s_sessionEvidenceEnabled{false};
+bool StorageManager_recordAcquisitionStart(uint64_t hostUs) {
+  if (!s_sessionEvidenceEnabled.load(std::memory_order_acquire)) return true;
+  return s_sessionEvidence.started() || s_sessionEvidence.start(hostUs);
+}
+bool StorageManager_recordAcquisitionStop(uint64_t hostUs, uint32_t reason) {
+  if (!s_sessionEvidenceEnabled.load(std::memory_order_acquire) || !s_sessionEvidence.started()) return true;
+  return s_sessionEvidence.stopped() || s_sessionEvidence.stop(hostUs, reason);
+}
 static uint16_t  s_primaryPendingStatus = 0;
 #if BODAQS_RAW_COUNT_RECORDING
 static RawAdcRecordingStats* s_rawAdc=nullptr;
@@ -455,7 +470,7 @@ static bool copyFile_(const String& srcPath, const String& dstPath, String* erro
     return false;
   }
 
-  File out = StorageFilesystem::card().open(dstPath.c_str(), FILE_WRITE);
+  auto out = StorageFilesystem::card().openChecked(dstPath.c_str(), FILE_WRITE);
   if (!out) {
     in.close();
     if (error) *error = String(F("destination open failed: ")) + dstPath;
@@ -483,8 +498,10 @@ static bool copyFile_(const String& srcPath, const String& dstPath, String* erro
     delay(0);
   }
 
-  out.flush();
-  out.close();
+  if (!out.closeChecked()) {
+    ok = false;
+    if (error) *error = String(F("persistence failed: ")) + dstPath;
+  }
   in.close();
 
   uint32_t srcSize = 0;
@@ -685,6 +702,8 @@ static void resetQueueState_() {
 }
 
 static void releaseBdqV2Session_() {
+  s_sessionEvidenceEnabled.store(false, std::memory_order_release);
+  s_sessionEvidence.reset();
 #if defined(BODAQS_ADAPTIVE_DRAIN_OWNER) && BODAQS_ADAPTIVE_DRAIN_OWNER
   s_balancePrimaryCapacity.store(0,std::memory_order_release);
 #endif
@@ -831,8 +850,19 @@ static bool prepareLogSessionBuffers_() {
   return true;
 }
 
+static bool unmountSdmmc_() {
+#if defined(ARDUINO_ARCH_ESP32)
+  if (!StorageFilesystem::card().end()) return false;
+#else
+  StorageFilesystem::card().end();
+#endif
+  s_sdMounted = false;
+  return true;
+}
+
 static bool mountSdmmc_() {
-  if (!StorageFilesystem::ownership().localAvailable()) return false;
+  const auto state = StorageFilesystem::ownership().state();
+  if (!StorageFilesystem::ownership().localAvailable() && state != StorageOwnership::State::Unmounted) return false;
   if (!isSdmmcBackend()) {
     setStatus_("storage disabled");
     return false;
@@ -840,8 +870,7 @@ static bool mountSdmmc_() {
 
   if (s_haveDetectPin && !s_cardDetectedCached) {
     if (s_sdMounted) {
-      StorageFilesystem::card().end();
-      s_sdMounted = false;
+      unmountSdmmc_();
     }
     setStatus_("card not detected");
     STOR_LOGW("SD mount skipped: card detect says absent\n");
@@ -854,8 +883,7 @@ static bool mountSdmmc_() {
   }
 
   if (s_sdMounted) {
-    StorageFilesystem::card().end();
-    s_sdMounted = false;
+    if (!unmountSdmmc_()) return false;
   }
 
   STOR_LOGI("begin(): backend = SDMMC (SD_MMC)\n");
@@ -898,8 +926,7 @@ static bool mountSdmmc_() {
   if (cardType == CARD_NONE) {
     setStatus_("no card");
     STOR_LOGW("No SD card attached (cardType=CARD_NONE)\n");
-    StorageFilesystem::card().end();
-    s_sdMounted = false;
+    unmountSdmmc_();
     return false;
   }
 
@@ -915,6 +942,9 @@ static bool mountSdmmc_() {
 #endif
 
   STOR_LOGI("StorageFilesystem::card().begin OK.\n");
+#if defined(ARDUINO_ARCH_ESP32)
+  RecordingProfiles::requestStorageRefresh();
+#endif
   return true;
 }
 
@@ -1043,7 +1073,7 @@ static bool logIsOpen() {
 }
 
 static void logCloseInternal() {
-    logFileMMC.close();
+    if (logFileMMC && !logFileMMC.closeChecked()) ++s_storageWriteFailures;
 }
 
 static size_t logWriteInternal(const void* data, size_t len) {
@@ -1071,7 +1101,7 @@ static void logPrintlnInternal(const char* s) {
 }
 
 static void logFlushInternal() {
-    logFileMMC.flush();
+    if (logFileMMC && !logFileMMC.flushChecked()) ++s_storageWriteFailures;
 }
 
 static bool dequeueSample(SampleRow &out) {
@@ -1317,7 +1347,9 @@ bool StorageManager_loadTextFile(const char* path, String& out) {
     return true;
 }
 
-static bool ensureParentDirs_(const String& absPath) {
+static bool ensureParentDirs_(const String& absPath, StorageFilesystem::Transaction* transaction = nullptr) {
+  const auto exists = [&](const char* path) { return transaction ? transaction->exists(path) : StorageFilesystem::card().exists(path); };
+  const auto mkdir = [&](const char* path) { return transaction ? transaction->mkdir(path) : StorageFilesystem::card().mkdir(path); };
   const int lastSlash = absPath.lastIndexOf('/');
   if (lastSlash <= 0) return true;
 
@@ -1325,11 +1357,11 @@ static bool ensureParentDirs_(const String& absPath) {
   while (slash > 0 && slash <= lastSlash) {
     String dir = absPath.substring(0, slash);
     errno=0;
-    const bool exists=dir.length() && StorageFilesystem::card().exists(dir.c_str());
+    const bool present=dir.length() && exists(dir.c_str());
     const int existsError=errno;
-    if (dir.length() && !exists) {
+    if (dir.length() && !present) {
       errno=0;
-      if (!StorageFilesystem::card().mkdir(dir.c_str())) {
+      if (!mkdir(dir.c_str())) {
         const int mkdirError=errno;
         ResourceDiagnostics::filesystemError("mkdir",dir.c_str(),mkdirError,existsError);
         STOR_LOGW("saveTextFile: mkdir failed for %s\n", dir.c_str());
@@ -1341,11 +1373,11 @@ static bool ensureParentDirs_(const String& absPath) {
 
   String parent = absPath.substring(0, lastSlash);
   errno=0;
-  const bool parentExists=parent.length() && StorageFilesystem::card().exists(parent.c_str());
+  const bool parentExists=parent.length() && exists(parent.c_str());
   const int parentError=errno;
   if (parent.length() && !parentExists) {
     errno=0;
-    if (!StorageFilesystem::card().mkdir(parent.c_str())) {
+    if (!mkdir(parent.c_str())) {
       const int mkdirError=errno;
       ResourceDiagnostics::filesystemError("mkdir",parent.c_str(),mkdirError,parentError);
       STOR_LOGW("saveTextFile: mkdir failed for %s\n", parent.c_str());
@@ -1353,7 +1385,7 @@ static bool ensureParentDirs_(const String& absPath) {
     }
   }
 
-  return true;
+  return !transaction || transaction->healthy();
 }
 
 bool StorageManager_saveTextFile(const char* path, const String& data) {
@@ -1376,20 +1408,21 @@ bool StorageManager_saveTextFile(const char* path, const String& data) {
     return false;
   }
 
-  if (!ensureParentDirs_(absPath)) {
+  auto transaction = StorageFilesystem::card().beginTransaction();
+  if (!transaction || !ensureParentDirs_(absPath, &transaction)) {
     return false;
   }
 
   String tmpPath = absPath + F(".tmp");
   String bakPath = absPath + F(".bak");
 
-  if (StorageFilesystem::card().exists(tmpPath.c_str()) && !StorageFilesystem::card().remove(tmpPath.c_str())) {
+  if (transaction.exists(tmpPath.c_str()) && !transaction.remove(tmpPath.c_str())) {
     STOR_LOGW("saveTextFile: remove stale temp failed for %s\n", tmpPath.c_str());
     return false;
   }
 
   errno=0;
-  File f = StorageFilesystem::card().open(tmpPath.c_str(), FILE_WRITE);
+  auto f = transaction.openChecked(tmpPath.c_str(), FILE_WRITE);
   if (!f) {
     const int openError=errno;
     ResourceDiagnostics::filesystemError("open_tmp",tmpPath.c_str(),openError);
@@ -1398,44 +1431,59 @@ bool StorageManager_saveTextFile(const char* path, const String& data) {
   }
 
   size_t written = f.write((const uint8_t*)cstr, len);
-  f.flush();
-  f.close();
+  const bool persisted = f.closeChecked();
 
-  if (written != len) {
+  if (written != len || !persisted) {
     STOR_LOGW("saveTextFile: SD_MMC short write (%u/%u)\n",
               (unsigned)written, (unsigned)len);
-    StorageFilesystem::card().remove(tmpPath.c_str());
+    transaction.remove(tmpPath.c_str());
     return false;
   }
-
-  if (StorageFilesystem::card().exists(bakPath.c_str()) && !StorageFilesystem::card().remove(bakPath.c_str())) {
-    STOR_LOGW("saveTextFile: remove stale backup failed for %s\n", bakPath.c_str());
-    StorageFilesystem::card().remove(tmpPath.c_str());
-    return false;
-  }
-
-  const bool hadExisting = StorageFilesystem::card().exists(absPath.c_str());
-  if (hadExisting && !StorageFilesystem::card().rename(absPath.c_str(), bakPath.c_str())) {
-    STOR_LOGW("saveTextFile: backup rename failed for %s\n", absPath.c_str());
-    StorageFilesystem::card().remove(tmpPath.c_str());
-    return false;
-  }
-
-  if (!StorageFilesystem::card().rename(tmpPath.c_str(), absPath.c_str())) {
-    STOR_LOGW("saveTextFile: final rename failed for %s\n", absPath.c_str());
-    if (hadExisting && StorageFilesystem::card().exists(bakPath.c_str())) {
-      StorageFilesystem::card().rename(bakPath.c_str(), absPath.c_str());
+  {
+    File verification = transaction.open(tmpPath.c_str());
+    bool matches = verification && verification.size() == len;
+    uint8_t bytes[512];
+    for (size_t offset = 0; matches && offset < len;) {
+      const size_t count = std::min(sizeof(bytes), len - offset);
+      matches = size_t(verification.read(bytes, count)) == count && !memcmp(bytes, cstr + offset, count);
+      offset += count;
     }
-    StorageFilesystem::card().remove(tmpPath.c_str());
+    verification.close();
+    if (!matches || !transaction.healthy()) {
+      STOR_LOGW("saveTextFile: read-back verification failed for %s\n", tmpPath.c_str());
+      transaction.remove(tmpPath.c_str());
+      return false;
+    }
+  }
+
+  if (transaction.exists(bakPath.c_str()) && !transaction.remove(bakPath.c_str())) {
+    STOR_LOGW("saveTextFile: remove stale backup failed for %s\n", bakPath.c_str());
+    transaction.remove(tmpPath.c_str());
     return false;
   }
 
-  if (hadExisting && StorageFilesystem::card().exists(bakPath.c_str())) {
-    StorageFilesystem::card().remove(bakPath.c_str());
+  const bool hadExisting = transaction.exists(absPath.c_str());
+  if (hadExisting && !transaction.rename(absPath.c_str(), bakPath.c_str())) {
+    STOR_LOGW("saveTextFile: backup rename failed for %s\n", absPath.c_str());
+    transaction.remove(tmpPath.c_str());
+    return false;
+  }
+
+  if (!transaction.rename(tmpPath.c_str(), absPath.c_str())) {
+    STOR_LOGW("saveTextFile: final rename failed for %s\n", absPath.c_str());
+    if (hadExisting && transaction.exists(bakPath.c_str())) {
+      transaction.rename(bakPath.c_str(), absPath.c_str());
+    }
+    transaction.remove(tmpPath.c_str());
+    return false;
+  }
+
+  if (hadExisting && transaction.exists(bakPath.c_str())) {
+    transaction.remove(bakPath.c_str());
   }
 
   ResourceDiagnostics::memory("save_after");
-  return true;
+  return transaction.healthy();
 }
 
 bool StorageManager_saveStartupReport(const char* body, char* savedPath, size_t pathCapacity) {
@@ -1537,13 +1585,13 @@ void StorageManager_setBufferSize(size_t bytes) {
     }
 }
 
-static bool tryCreateLogFile_SDMMC_(const String& name, File& out) {
+static bool tryCreateLogFile_SDMMC_(const String& name, StorageFilesystem::CheckedFile& out) {
   String abs = name;
   if (!abs.startsWith("/")) abs = "/" + abs;
 
   if (StorageFilesystem::card().exists(abs)) return false;
 
-  out = StorageFilesystem::card().open(abs, FILE_WRITE);
+  out = StorageFilesystem::card().openChecked(abs, FILE_WRITE);
   if (!out) return false;
 
   // Ensure we start from an empty file even if FILE_WRITE appends on this FS.
@@ -1582,7 +1630,7 @@ static String make83Name(const String &dtString, const char* extension) {
 }
 
 static bool openNewLogFile_SDMMC(const String& longName, const char* extension, bool numberedOnly = false) {
-  logFileMMC.close();
+  logCloseInternal();
   s_currentLogPath = "";
 
   if (numberedOnly) {
@@ -1686,6 +1734,10 @@ static bool beginBdqV2_(const BdqLogSessionInfo& info) {
     }
   }
 
+  const bool profileSemantics = info.config && info.config->recordingProfileId[0];
+  const bool primaryPresent = primaryColumnCount != 0 || !profileSemantics;
+  uint16_t primaryQueueCapacity = 0;
+  if (primaryPresent) {
   BdqV2StreamSource primarySource;
   primarySource.streamId = BdqV2PrimaryStreamSchema::kStreamId;
   primarySource.nativeTickModulus = uint64_t{1} << 32;
@@ -1717,8 +1769,7 @@ static bool beginBdqV2_(const BdqLogSessionInfo& info) {
     return false;
   }
 
-  const uint16_t primaryQueueCapacity =
-      bdqV2QueueCapacityForRate_(info.sampleRateHz);
+  primaryQueueCapacity = bdqV2QueueCapacityForRate_(info.sampleRateHz);
   if (!s_bdqV2PrimaryQueue.allocate(
           s_bdqV2PrimarySchema.recordSizeBytes(), primaryQueueCapacity)) {
     delete[] primaryColumns;
@@ -1747,28 +1798,32 @@ static bool beginBdqV2_(const BdqLogSessionInfo& info) {
 #endif
   s_rawAdc->capacity=primaryQueueCapacity;
 #endif
+  } // Optional legacy row stream; profile diagnostic sessions need none.
+  const uint16_t primaryStreams = primaryPresent ? 1 : 0;
+  const uint16_t systemStreams = profileSemantics ? 1 : 0;
   const uint16_t nativeStreamCount =
       SensorManager::describeBdqV2Streams(nullptr, 0, 2);
-  if (nativeStreamCount >= BdqV2Writer::kMaximumStreams) {
+  if (nativeStreamCount + primaryStreams + systemStreams > BdqV2Writer::kMaximumStreams) {
     delete[] primaryColumns;
     STOR_LOGE("BDQ v2 stream count exceeds maximum\n");
     return false;
   }
   const uint16_t describedNativeCount = SensorManager::describeBdqV2Streams(
-      s_bdqV2Descriptors + 1,
-      static_cast<uint16_t>(BdqV2Writer::kMaximumStreams - 1),
+      s_bdqV2Descriptors + primaryStreams,
+      static_cast<uint16_t>(BdqV2Writer::kMaximumStreams - primaryStreams - systemStreams),
       2);
   if (describedNativeCount != nativeStreamCount) {
     delete[] primaryColumns;
     return false;
   }
   const uint16_t remoteCount=RemoteImuRecording::describe(nullptr,0,34);
-  if(nativeStreamCount+remoteCount+1u>BdqV2Writer::kMaximumStreams ||
-     RemoteImuRecording::describe(s_bdqV2Descriptors+nativeStreamCount+1,
-       BdqV2Writer::kMaximumStreams-nativeStreamCount-1,34)!=remoteCount) {
+  if(nativeStreamCount+remoteCount+primaryStreams+systemStreams>BdqV2Writer::kMaximumStreams ||
+     RemoteImuRecording::describe(s_bdqV2Descriptors+nativeStreamCount+primaryStreams,
+       BdqV2Writer::kMaximumStreams-nativeStreamCount-primaryStreams-systemStreams,34)!=remoteCount) {
     delete[] primaryColumns;return false;
   }
-  s_bdqV2DescriptorCount = static_cast<uint16_t>(nativeStreamCount + remoteCount + 1u);
+  s_bdqV2DescriptorCount = static_cast<uint16_t>(nativeStreamCount + remoteCount + primaryStreams);
+  if (profileSemantics) s_bdqV2Descriptors[s_bdqV2DescriptorCount++] = s_sessionEvidence.descriptor();
 
   s_bdqV2Writer.clearStreams();
   for (uint16_t index = 0; index < s_bdqV2DescriptorCount; ++index) {
@@ -1783,7 +1838,7 @@ static bool beginBdqV2_(const BdqLogSessionInfo& info) {
       ? ConfigManager::loggerId(*info.config)
       : String("unknown");
   const size_t catalogLength = BdqV2Catalog::measure(
-      loggerIdText.c_str(), s_bdqV2Descriptors, s_bdqV2DescriptorCount);
+      loggerIdText.c_str(), s_bdqV2Descriptors, s_bdqV2DescriptorCount, profileSemantics);
   char* catalog = catalogLength != 0
       ? new (std::nothrow) char[catalogLength + 1u]
       : nullptr;
@@ -1795,7 +1850,7 @@ static bool beginBdqV2_(const BdqLogSessionInfo& info) {
       s_bdqV2DescriptorCount,
       catalog,
       catalogLength + 1u,
-      writtenCatalogLength);
+      writtenCatalogLength, profileSemantics);
 
   String metadata;
   const bool metadataOk = BdqLogWriter::buildV2SessionMetadataJson(
@@ -1834,6 +1889,7 @@ static bool beginBdqV2_(const BdqLogSessionInfo& info) {
     return false;
   }
 
+  s_sessionEvidenceEnabled.store(profileSemantics, std::memory_order_release);
   STOR_LOGI(
       "BDQ v2 begin streams=%u primaryColumns=%u primaryRecord=%u primaryQueue=%u workspace=%u outputBuffer=%u batchMin=%u batchMaxAgeUs=%lu\n",
       (unsigned)s_bdqV2DescriptorCount,
@@ -2432,9 +2488,10 @@ static String buildBdqV2FinalSummary_(const BdqLogEndInfo& endInfo) {
       stream["first_sequence"] = stats->firstSequence;
       stream["last_sequence"] = stats->lastSequence;
     }
-    stream["loss_count_known"] = true;
+    stream["loss_count_known"] = false;
 
     if (descriptor.source.streamId == BdqV2PrimaryStreamSchema::kStreamId) {
+      stream["loss_count_known"] = true;
       stream["producer_drop_count"] = endInfo.samplesDropped;
       stream["producer_queue_capacity"] = endInfo.queueDepth;
       stream["producer_queue_high_water"] = endInfo.queueMax;
@@ -2444,7 +2501,7 @@ static String buildBdqV2FinalSummary_(const BdqLogEndInfo& endInfo) {
     for (uint8_t sensorIndex = 0; sensorIndex < MAX_SENSORS; ++sensorIndex) {
       if (!SensorManager::describeRuntimeDiagnosticsAt(
               sensorIndex, diagnostics) ||
-          strcasecmp(diagnostics.sensorName, descriptor.sensorId) != 0) {
+          (descriptor.configuredSensorIndex != UINT8_MAX ? sensorIndex != descriptor.configuredSensorIndex : strcasecmp(diagnostics.sensorName, descriptor.sensorId) != 0)) {
         continue;
       }
       if (diagnostics.hasBdqV2Stream) {
@@ -2775,7 +2832,7 @@ static void startLog() {
         : BdqLogWriter::begin(logFileMMC, info);
     if (!writerStarted) {
       STOR_LOGE("BDQ writer begin failed\n");
-      logFileMMC.close();
+      logCloseInternal();
       s_currentLogPath = "";
       releaseLogSessionBuffers_();
       return;
@@ -2802,12 +2859,12 @@ static void startLog() {
       STOR_LOGE("CSV header write failed expected>=%u written=%u\n",
                 (unsigned)(header.length() + 1),
                 (unsigned)headerBytes);
-      logFileMMC.close();
+      logCloseInternal();
       s_currentLogPath = "";
       releaseLogSessionBuffers_();
       return;
     }
-    logFileMMC.flush();
+    logFlushInternal();
     flushMs = millis() - flushT0;
   }
   loggingActive = true;
@@ -2935,16 +2992,15 @@ static bool writeLogMetadataSidecar_(const String& path, const LogMetadataContex
     return false;
   }
 
-  File file = StorageFilesystem::card().open(tempPath.c_str(), FILE_WRITE);
+  auto file = StorageFilesystem::card().openChecked(tempPath.c_str(), FILE_WRITE);
   if (!file) {
     STOR_LOGW("Metadata sidecar: open failed: %s\n", tempPath.c_str());
     return false;
   }
 
   const bool writeOk = LogMetadataWriter_write(ctx, file);
-  file.flush();
-  file.close();
-  if (!writeOk || !metadataSidecarLooksComplete_(tempPath)) {
+  const bool persisted = file.closeChecked();
+  if (!writeOk || !persisted || !metadataSidecarLooksComplete_(tempPath)) {
     STOR_LOGW("Metadata sidecar: generation or validation failed: %s\n", tempPath.c_str());
     StorageFilesystem::card().remove(tempPath.c_str());
     return false;
@@ -3038,6 +3094,8 @@ static size_t buildOperationalSummary_(const BdqLogEndInfo& endInfo) {
   JsonObject membership=document["recording_membership"].to<JsonObject>();
   membership["schema"]="bodaqs.recording_membership.v1";
   membership["stage"]="finalization";
+  membership["runtime_failed_mask"]=readiness.runtimeFailedMask;
+  membership["runtime_policy"]=ConfigManager::get().recordingBestEffort?"best_effort":"strict";
   membership["requested_mask"]=readiness.decision.requested;
   membership["selected_mask"]=readiness.decision.selected;
   membership["excluded_mask"]=readiness.decision.excluded;
@@ -3137,7 +3195,7 @@ static size_t buildOperationalSummary_(const BdqLogEndInfo& endInfo) {
       document["producer_drop_count"] = endInfo.samplesDropped;
     } else for (uint8_t index = 0; index < MAX_SENSORS; ++index) {
       if (!SensorManager::describeRuntimeDiagnosticsAt(index, diagnostics) ||
-          strcasecmp(diagnostics.sensorName, descriptor.sensorId) != 0) continue;
+          (descriptor.configuredSensorIndex != UINT8_MAX ? index != descriptor.configuredSensorIndex : strcasecmp(diagnostics.sensorName, descriptor.sensorId) != 0)) continue;
       if (diagnostics.hasBdqV2Stream) {
         document["loss_count_known"] = diagnostics.bdqV2RecordsDropped != UINT32_MAX &&
             diagnostics.bdqV2RecordsEnqueued != UINT32_MAX && diagnostics.bdqV2RecordsDequeued != UINT32_MAX;
@@ -3295,7 +3353,7 @@ void StorageManager_stopLog() {
   }
 
   if (s_storageWriteFailures || StorageManager_storageFault()) {
-    logFileMMC.close();
+    logCloseInternal();
     loggingActive = false;
     releaseLogSessionBuffers_();
     return;
@@ -3307,7 +3365,7 @@ void StorageManager_stopLog() {
   }
 
   if (logFileMMC.getWriteError()) ++s_storageWriteFailures;
-  logFileMMC.close();
+  logCloseInternal();
 
   if (!isBinaryFormat_() && !StorageManager_storageFault() &&
       !s_storageWriteFailures && s_currentLogPath.length() && !ConfigManager::get().omitMetadata) {
@@ -3392,17 +3450,17 @@ const char* StorageManager_lastStatus() {
 }
 
 bool StorageManager_requestExternalAccess() {
-  if (LoggingManager::configurationLocked() || StorageManager_recordingIoPending() ||
+  if (ConfigManager::profileChangePending() || LoggingManager::configurationLocked() || StorageManager_recordingIoPending() ||
       loggingActive || !UploadModeManager::isActive() || !s_sdMounted) return false;
   return StorageFilesystem::ownership().requestExternal();
 }
 
 bool StorageManager_prepareForShutdown() {
-  if (LoggingManager::configurationLocked() || StorageManager_recordingIoPending() ||
+  if (ConfigManager::profileChangePending() || LoggingManager::configurationLocked() || StorageManager_recordingIoPending() ||
       loggingActive || UploadModeManager::isActive()) return false;
   auto& owner = StorageFilesystem::ownership();
   if (!owner.requestExternal()) return false;
-#if defined(ARDUINO_ARCH_ESP32) && BODAQS_A8_USB_DRIVE
+#if defined(ARDUINO_ARCH_ESP32)
   StorageFilesystem::card().service();
 #else
   if (owner.beginExternal()) {
@@ -3444,6 +3502,9 @@ const char* StorageManager_ownershipStatus() {
     case State::External: return "external";
     case State::Reclaiming: return "reclaiming";
     case State::Error: return "remount_failed";
+    case State::LocalDraining: return "waiting_for_local_transfers";
+    case State::LocalUnmounting: return "unmounting";
+    case State::Unmounted: return "unmounted";
   }
   return "unknown";
 }
@@ -3613,10 +3674,17 @@ void StorageManager_loop() {
     }
   }
 #endif
-#if defined(ARDUINO_ARCH_ESP32) && BODAQS_A8_USB_DRIVE
+#if defined(ARDUINO_ARCH_ESP32)
   if (!LoggingManager::configurationLocked() && !StorageManager_recordingIoPending())
     StorageFilesystem::card().service();
 #endif
+  if (StorageFilesystem::ownership().state() == StorageOwnership::State::Unmounted) {
+    s_sdMounted = false;
+    if (!StorageManager_recordingIoPending() && !LoggingManager::configurationLocked()) {
+      s_cardDetectedCached = !s_haveDetectPin || readCardDetectPin_();
+      if (s_cardDetectedCached) mountSdmmc_();
+    }
+  }
   if (!StorageFilesystem::ownership().localAvailable()) {
     if (StorageFilesystem::ownership().state() == StorageOwnership::State::External) s_sdMounted = false;
     setStatus_(StorageManager_ownershipStatus());
@@ -3648,10 +3716,9 @@ void StorageManager_loop() {
           LoggingManager::stop(
               LoggingManager::StopReason::SdCardRemoved,
               "sd_detect_absent");
-          if (!StorageManager_recordingIoPending()) { StorageFilesystem::card().end(); s_sdMounted = false; }
+          if (!StorageManager_recordingIoPending()) unmountSdmmc_();
         } else if (s_sdMounted && !StorageManager_recordingIoPending()) {
-          StorageFilesystem::card().end();
-          s_sdMounted = false;
+          unmountSdmmc_();
         }
       } else {
         setStatus_("card inserted");
@@ -3663,6 +3730,12 @@ void StorageManager_loop() {
       }
     }
   }
+
+  // A removal may first request asynchronous recorder shutdown. Revisit the
+  // unmount after that owner retires, even without another detect transition.
+  if (s_haveDetectPin && !s_cardDetectedCached && s_sdMounted &&
+      !StorageManager_recordingIoPending() && !LoggingManager::configurationLocked() && !loggingActive)
+    unmountSdmmc_();
 
 #if !defined(ESP32)
   storageService_();
@@ -3871,13 +3944,14 @@ class LoggerStorageSink final : public RecordingStorageSink {
   }
   bool service() override {
     storageService_();
-    return !s_storageWriteFailures && !logFileMMC.getWriteError() && !(isBdqV2Format_() && s_bdqV2Writer.failed());
+    return !s_storageWriteFailures && !logFileMMC.getWriteError() &&
+        (!logFileMMC || logFileMMC.persistenceOk()) && !(isBdqV2Format_() && s_bdqV2Writer.failed());
   }
   bool stop(bool clean) override {
     if (clean) StorageManager_stopLog();
     else {
       // The failed file is terminal. No successful summary/archive is emitted.
-      logFileMMC.close();
+      logCloseInternal();
       loggingActive = false;
       releaseLogSessionBuffers_();
     }

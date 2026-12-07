@@ -225,6 +225,7 @@ public:
   // Read diagnostics only after the scheduler has stopped; cumulative 64-bit
   // fields are intentionally not synchronized on the hot acquisition path.
   const BMI270FifoDiagnostics& diagnostics() const { return diagnostics_; }
+  bool terminalFault() const {return terminalFault_.load(std::memory_order_acquire);}
   const BMI270StartupObservationResult& startupObservation() const {
     return startupObservation_.result();
   }

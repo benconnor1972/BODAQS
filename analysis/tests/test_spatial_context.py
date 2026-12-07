@@ -1008,3 +1008,36 @@ def test_distance_selection_respects_explicit_track_continuity_segments() -> Non
     assert [item["representative_sample_count"] for item in ranges] == [2, 2]
     assert ranges[0]["end_time_s"] == 0.2
     assert ranges[1]["start_time_s"] == 0.3
+
+
+def test_native_spatial_activity_uses_each_source_cadence_and_preserves_gaps():
+    from bodaqs_analysis.native_streams import register_native_signals
+    legacy=_straight_session()
+    native={"session_id":"native-spatial","source":{},"df":pd.DataFrame(),"meta":{
+        "data_layout":"native_multistream_v1","measurement_status":"available",
+        "recording_bounds":{"clock_id":"logger_monotonic","start_host_us":1000,"stop_host_us":20001000},
+        "secondary_streams":copy.deepcopy(legacy["meta"]["secondary_streams"])},
+        "stream_dfs":dict(legacy["stream_dfs"]),"qc":{}}
+    for end,step in [("front",1),("rear",2)]:
+        column=end+"_wheel_disp_dom_wheel [mm]"
+        source=legacy["df"].iloc[::step][["time_s","active_mask_qc",column]].copy().reset_index(drop=True)
+        source["clock_epoch"]=0;source["continuity_segment"]=0
+        key=end+"_processed"
+        native["stream_dfs"][key]=source
+        native["meta"]["secondary_streams"][key]={"signals":{column:legacy["meta"]["signals"][column]}}
+    register_native_signals(native)
+    config=_spatial_config(gradient={"enabled":False},twistiness={"enabled":False})
+    result=derive_spatial_context(native,config)
+    assert result.stream_meta["status"]=="succeeded"
+    assert np.nanmedian(result.stream_df.front_suspension_activity)==pytest.approx(.04,rel=.03)
+    assert np.nanmedian(result.stream_df.rear_suspension_activity)==pytest.approx(.032,rel=.03)
+    # Remove four seconds from only the front source; spatial rear aggregation
+    # remains usable and front support cannot silently span that hole.
+    front=native["stream_dfs"]["front_processed"]
+    native["stream_dfs"]["front_processed"]=front.loc[~front.time_s.between(8,12)].reset_index(drop=True)
+    result=derive_spatial_context(native,config)
+    hole=result.stream_df.distance_m.between(42,58)
+    assert result.stream_df.loc[hole,"front_activity_support_fraction"].eq(0).all()
+    assert result.stream_df.loc[hole,"front_suspension_activity_local"].isna().all()
+    assert result.stream_df.loc[hole,"rear_suspension_activity_local"].notna().all()
+    assert result.stream_meta["recording_bounds"]["stop_host_us"]==20001000
