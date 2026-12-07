@@ -928,11 +928,11 @@ def test_logger_wifi_pipeline_downloads_next_session_while_processing_first(tmp_
     original_import_candidate = import_agent_module.ImportSourceRunner.import_candidate
     first_processing_observed = threading.Event()
 
-    def import_candidate_with_overlap_check(self, candidate, *, batch=None):
+    def import_candidate_with_overlap_check(self, candidate, *, batch=None, export_settings_snapshot=None):
         if not first_processing_observed.is_set():
             first_processing_observed.set()
             assert second_download_started.wait(timeout=2.0)
-        return original_import_candidate(self, candidate, batch=batch)
+        return original_import_candidate(self, candidate, batch=batch, export_settings_snapshot=export_settings_snapshot)
 
     monkeypatch.setattr(
         import_agent_module.ImportSourceRunner,

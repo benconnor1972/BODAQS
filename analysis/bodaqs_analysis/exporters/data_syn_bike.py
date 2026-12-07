@@ -18,6 +18,7 @@ import pandas as pd
 
 from ..gps_semantics import preferred_gps_source_name, resolve_gps_columns
 from ..resample import resample_to_time_grid
+from ..timebase import continuous_segments, finite_segments
 
 
 DATA_SYN_BIKE_FORMAT = "data_syn_bike"
@@ -85,6 +86,15 @@ def default_data_syn_bike_export_config(**overrides: Any) -> dict[str, Any]:
     return _validate_export_config(config)
 
 
+def _session_sample_rate_hz(session: Mapping[str, Any]) -> Optional[float]:
+    df = session.get('df')
+    if not isinstance(df, pd.DataFrame) or 'time_s' not in df:
+        return None
+    delta = np.diff(pd.to_numeric(df['time_s'], errors='coerce').to_numpy(dtype=float))
+    positive = delta[np.isfinite(delta) & (delta > 0)]
+    return float(1. / np.median(positive)) if positive.size else None
+
+
 def export_data_syn_bike_resolved(
     session: Mapping[str, Any],
     *,
@@ -118,11 +128,30 @@ def export_data_syn_bike_resolved(
 
     active_mask = _active_rows_mask(df)
     inactive_rows_total = int((~active_mask).sum())
-    regions = _activity_regions(df, active_mask, split_by_activity=bool(config["split_by_activity"]))
+    valid = np.isfinite(pd.to_numeric(df['time_s'], errors='coerce').to_numpy(dtype=float))
+    absent_ends = []
+    for end, col in [('front', front_col), ('rear', rear_col)]:
+        if col is None:
+            absent_ends.append(end)
+            continue
+        if config['raw_scale_mode'] == 'processed_wheel_travel':
+            travel, _ = _raw_full_scale_for_end(end, config=config, calibration_full_travel=None)
+            if travel is None or travel <= 0:
+                raise ValueError(f'{end}: present displacement requires positive full-scale travel')
+        valid &= np.isfinite(pd.to_numeric(df[col], errors='coerce').to_numpy(dtype=float))
+    if len(absent_ends) == 2:
+        valid[:] = False
+    invalid_rows = int((~valid).sum())
+    # Count-based receivers cannot express elapsed holes. Always start a new
+    # file across timing boundaries or omitted rows; retain source offsets.
+    ranges = finite_segments(np.where(valid, 0., np.nan), continuous_segments(df))
+    if config['split_by_activity']:
+        ranges = finite_segments(np.where(active_mask.to_numpy(dtype=bool), 0., np.nan), ranges)
+    regions = [_region_record(df, start, end) for start, end in ranges]
 
     exports: list[dict[str, Any]] = []
     for region_index, region in enumerate(regions):
-        if bool(config["split_by_activity"]):
+        if len(regions) > 1:
             export_id = f"activity_{region_index + 1:03d}"
         else:
             export_id = "session"
@@ -157,6 +186,7 @@ def export_data_syn_bike_resolved(
                 "region": region,
                 "metadata": {
                     **export_meta,
+                    "source_region": dict(region),
                     "export_id": export_id,
                     "region_index": region_index,
                 },
@@ -168,11 +198,15 @@ def export_data_syn_bike_resolved(
         "run_id": run_id,
         "n_exports": len(exports),
         "input_rows": int(len(df)),
+        "invalid_rows_omitted": invalid_rows,
+        "absent_ends": absent_ends,
+        "warnings": [f'{end}: absent channel; zero values are placeholders' for end in absent_ends],
         "exported_rows": int(sum(len(item["dataframe"]) for item in exports)),
         "inactive_rows_dropped": inactive_rows_total if bool(config["drop_inactive"]) else 0,
         "split_by_activity": bool(config["split_by_activity"]),
         "time_format": config["time_format"],
         "sample_count_origin": config["sample_count_origin"],
+        "sample_rate_hz": _session_sample_rate_hz(session),
         "front_raw_col": front_col,
         "front_raw_reason": front_reason,
         "front_raw_inverted": front_inverted,
@@ -266,6 +300,8 @@ def data_syn_bike_manual_settings(
     rear_wheel_travel = ranges.get("rear_wheel")
     raw_scale_mode = str(config["raw_scale_mode"])
     if raw_scale_mode == "processed_wheel_travel":
+        front_travel = config['raw_full_scale_by_end'].get('front', front_travel)
+        rear_wheel_travel = config['raw_full_scale_by_end'].get('rear', rear_wheel_travel)
         # Rear raw is synthetic rear wheel travel, so tell data.syn.bike to
         # treat the rear input as a 1:1 shock-to-wheel channel for this import.
         rear_input_travel = rear_wheel_travel
@@ -300,6 +336,7 @@ def data_syn_bike_manual_settings(
             str(source.get("bike_profile_path")) if isinstance(source, Mapping) and source.get("bike_profile_path") else None
         ),
         "adc_bit_count": int(config["adc_bit_count"]),
+        "sample_rate_hz": _session_sample_rate_hz(session) if isinstance(session, Mapping) else None,
         "adc_max_count": int(config["adc_max_count"]),
         "front_normalization_range_mm": front_travel,
         "rear_shock_normalization_range_mm": rear_input_travel,
@@ -336,6 +373,7 @@ def render_data_syn_bike_manual_settings_text(
             "",
             f"ADC bit count: {_fmt_setting(settings.get('adc_bit_count'))}",
             f"ADC max count: {_fmt_setting(settings.get('adc_max_count'))}",
+            f"Sampling frequency: {_fmt_setting(settings.get('sample_rate_hz'))} Hz",
             f"Front normalisation range: {_fmt_mm(settings.get('front_normalization_range_mm'))}",
             f"Rear shock normalisation range: {_fmt_mm(settings.get('rear_shock_normalization_range_mm'))}",
             f"Rear wheel normalisation range: {_fmt_mm(settings.get('rear_wheel_normalization_range_mm'))}",

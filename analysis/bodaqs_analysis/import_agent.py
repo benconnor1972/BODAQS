@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import logging
@@ -37,14 +38,8 @@ from .artifacts import (
 from .bike_profile import load_bike_profile
 from .byb import BYBConfigurationError, load_byb_session, load_byb_setup, write_byb_snapshot
 from .io_byb import is_byb_path
-from .exporters.data_syn_bike import (
-    bike_profile_travel_ranges,
-    data_syn_bike_manual_settings,
-    default_data_syn_bike_export_config,
-    export_data_syn_bike_resolved,
-    render_data_syn_bike_manual_settings_text,
-    write_data_syn_bike_exports,
-)
+from .library_exports import load_export_settings, generate_exports, mark_export_analysis
+
 from .import_agent_logger_wifi import LoggerWifiApiClient
 from .import_agent_logger_wifi_discovery import (
     LoggerWifiDiscoveryError,
@@ -88,9 +83,6 @@ IMPORT_SOURCE_VERSION = 1
 IMPORT_AGENT_STATE_SCHEMA = "bodaqs.import_agent_state"
 IMPORT_AGENT_STATE_VERSION = 1
 DEFAULT_ARCHIVE_PATTERNS = ("*.zip", "*.ZIP", "*.bdq", "*.BDQ", "*.byb", "*.BYB")
-DEFAULT_DATA_SYN_BIKE_EXPORT_FILENAME_TEMPLATE = "{run_id}__{session_id}__{export_id}__data_syn_bike.csv"
-DEFAULT_DATA_SYN_BIKE_SETTINGS_FILENAME_TEMPLATE = "{run_id}__{session_id}__data_syn_bike_settings.txt"
-DATA_SYN_BIKE_LIBRARY_MANIFEST_FILENAME = "data_syn_bike_export_manifest.json"
 DEFAULT_SESSION_NOTE_DIRNAME = "notes"
 SESSION_NAMING_MODE_DEFAULT = "default"
 SESSION_NAMING_MODE_BASE_INDEX = "base_index"
@@ -288,53 +280,6 @@ def _imported_session_revision_records(
         if record:
             records.append(record)
     return records
-
-
-def _library_data_syn_bike_export_config(artifacts_dir: Path) -> Optional[Dict[str, Any]]:
-    metadata = _read_json(artifacts_dir / "library_definition.json", {})
-    if not isinstance(metadata, Mapping):
-        return None
-    exports = metadata.get("exports")
-    data_syn_bike = exports.get("data_syn_bike") if isinstance(exports, Mapping) else None
-    if data_syn_bike is None:
-        data_syn_bike = metadata.get("data_syn_bike_export")
-    if not isinstance(data_syn_bike, Mapping) or not bool(data_syn_bike.get("enabled", False)):
-        return None
-
-    cfg = {
-        "adc_bit_count": 12,
-        "raw_scale_mode": "processed_wheel_travel",
-        "clip_raw_to_adc_range": True,
-        "drop_inactive": True,
-        "split_by_activity": False,
-        "sample_count_origin": "session",
-        "filename_template": DEFAULT_DATA_SYN_BIKE_EXPORT_FILENAME_TEMPLATE,
-    }
-    cfg.update({k: v for k, v in data_syn_bike.items() if k != "enabled"})
-    if cfg.get("raw_scale_mode") == "calibrated_full_scale":
-        # Earlier alpha library metadata used this mode by default. The manager
-        # now exports synthetic wheel-travel raw so syn.bike matches JLab views.
-        cfg["raw_scale_mode"] = "processed_wheel_travel"
-    return cfg
-
-
-def _bike_profile_syn_raw_full_scale_by_end(bike_profile: Mapping[str, Any]) -> dict[str, float]:
-    ranges = bike_profile_travel_ranges(bike_profile)
-    out: dict[str, float] = {}
-    front_wheel = ranges.get("front_wheel")
-    rear_wheel = ranges.get("rear_wheel")
-    if front_wheel is not None and front_wheel > 0:
-        out["front"] = float(front_wheel)
-    if rear_wheel is not None and rear_wheel > 0:
-        out["rear"] = float(rear_wheel)
-    return out
-
-
-def _render_data_syn_bike_settings_filename(run_id: str, session_id: str) -> str:
-    return DEFAULT_DATA_SYN_BIKE_SETTINGS_FILENAME_TEMPLATE.format(
-        run_id=_safe_filename_component(run_id),
-        session_id=_safe_filename_component(session_id),
-    )
 
 
 def _safe_filename_component(value: str) -> str:
@@ -1107,108 +1052,16 @@ class ImportSourceRunner:
         if isinstance(stats, Mapping):
             batch.fit_index_stats = dict(stats)
 
-    def _write_data_syn_bike_outputs_if_enabled(
-        self,
-        *,
-        session: Mapping[str, Any],
-        run_id: str,
-        session_id: str,
-        bike_profile_path: Path,
-    ) -> Optional[Dict[str, Any]]:
-        library_export_config = _library_data_syn_bike_export_config(self.store.root)
-        if library_export_config is None:
-            return None
-
-        record: Dict[str, Any] = {
-            "format": "data_syn_bike",
-            "status": "not_started",
-            "run_id": run_id,
-            "session_id": session_id,
-            "updated_at": _utcnow_iso(),
-        }
+    def _export_settings_snapshot(self) -> dict:
         try:
-            bike_profile = load_bike_profile(bike_profile_path)
-            raw_full_scale_by_end = _bike_profile_syn_raw_full_scale_by_end(bike_profile)
-            export_config = dict(library_export_config)
-            if raw_full_scale_by_end:
-                existing = export_config.get("raw_full_scale_by_end")
-                merged_full_scales = dict(existing) if isinstance(existing, Mapping) else {}
-                merged_full_scales.update(raw_full_scale_by_end)
-                export_config["raw_full_scale_by_end"] = merged_full_scales
+            return load_export_settings(self.store.root)
+        except Exception:
+            logger.exception('Cannot load export settings; continuing session processing')
+            return {}
 
-            session_for_export = dict(session)
-            session_for_export["run_id"] = run_id
-            session_for_export["session_id"] = session_id
-            export_config = default_data_syn_bike_export_config(**export_config)
-            export_result = export_data_syn_bike_resolved(session_for_export, export_config=export_config)
-
-            output_dir = self.store.root / "syn"
-            write_result = write_data_syn_bike_exports(export_result, output_dir)
-            settings = data_syn_bike_manual_settings(
-                bike_profile=bike_profile,
-                export_config=export_config,
-                session=session_for_export,
-            )
-            settings_name = _render_data_syn_bike_settings_filename(run_id, session_id)
-            settings_path = output_dir / settings_name
-            _ensure_dir(settings_path.parent)
-            settings_path.write_text(
-                render_data_syn_bike_manual_settings_text(settings, export_result=export_result),
-                encoding="utf-8",
-            )
-
-            record.update(
-                {
-                    "status": "succeeded",
-                    "output_dir": str(output_dir),
-                    "n_files": int(write_result.get("n_files", 0)),
-                    "files": [
-                        {
-                            "path": str(item.get("path")),
-                            "export_id": item.get("export_id"),
-                            "rows": item.get("rows"),
-                        }
-                        for item in write_result.get("written", [])
-                        if isinstance(item, Mapping)
-                    ],
-                    "settings_path": str(settings_path),
-                    "settings": settings,
-                    "summary": export_result.get("summary", {}),
-                }
-            )
-        except Exception as exc:
-            record.update(
-                {
-                    "status": "failed",
-                    "error": f"{type(exc).__name__}: {exc}",
-                }
-            )
-            logger.exception("data.syn.bike export failed for run=%s session=%s", run_id, session_id)
-
-        self._upsert_data_syn_bike_manifest(record)
-        return record
-
-    def _upsert_data_syn_bike_manifest(self, record: Mapping[str, Any]) -> None:
-        syn_dir = self.store.root / "syn"
-        manifest_path = syn_dir / DATA_SYN_BIKE_LIBRARY_MANIFEST_FILENAME
-        manifest = _read_json(
-            manifest_path,
-            {
-                "schema": "bodaqs.data_syn_bike_export_manifest",
-                "version": 1,
-                "records": {},
-            },
-        )
-        if not isinstance(manifest, dict):
-            manifest = {"schema": "bodaqs.data_syn_bike_export_manifest", "version": 1, "records": {}}
-        records = manifest.setdefault("records", {})
-        if not isinstance(records, dict):
-            records = {}
-            manifest["records"] = records
-        key = f"{record.get('run_id')}/{record.get('session_id')}"
-        records[key] = dict(record)
-        manifest["updated_at"] = _utcnow_iso()
-        _write_json_atomic(manifest_path, manifest)
+    def _emit_export_progress(self, record, progress_callback, archive_progress) -> None:
+        for outcome in record.get('exports', []):
+            self._emit_progress(progress_callback, 'export_completed', export_result=outcome, **archive_progress)
 
     def _resolve_session_note_template_path(self) -> Path:
         if not self.source.session_note.attach_on_import:
@@ -2017,7 +1870,12 @@ class ImportSourceRunner:
         inbox_archive_path: Path,
         claimed_archive_path: Path,
     ) -> ImportArchiveCandidate:
-        self._ensure_runtime_config_loaded()
+        # Raw BDQ conversion must remain possible when analysis setup is invalid.
+        try:
+            self._ensure_runtime_config_loaded()
+        except (OSError, ValueError):
+            if not is_bdq_path(claimed_archive_path):
+                raise
         stat = claimed_archive_path.stat()
         archive_sha256 = _sha256_file(claimed_archive_path)
         input_kind = "byb" if is_byb_path(claimed_archive_path) else ("bdq" if is_bdq_path(claimed_archive_path) else "archive")
@@ -2049,7 +1907,8 @@ class ImportSourceRunner:
             raw_session_identity = make_byb_session_identity(byb_sha256=archive_sha256)
             source_identity_kind = "byb_session_identity"
         elif input_kind == "bdq":
-            self._validate_bdq_input(claimed_archive_path)
+            # Establish a decodable recording before any analysis-only checks.
+            read_bdq(claimed_archive_path)
             raw_session_identity = make_bdq_session_identity(bdq_sha256=archive_sha256)
             source_identity_kind = "bdq_session_identity"
         else:
@@ -2059,7 +1918,14 @@ class ImportSourceRunner:
                 log_metadata_sha256=contract.log_metadata_sha256,
             )
         if input_kind != "byb":
-            self.bike_profile_sha256 = _sha256_file(self._resolve_bike_profile_path())
+            try:
+                self.bike_profile_sha256 = _sha256_file(self._resolve_bike_profile_path())
+            except (OSError, ValueError):
+                if input_kind != 'bdq':
+                    raise
+                # A distinct failed-setup identity; exports are never part of it.
+                profile_files = sorted(self.source.bike_profile_path.glob('*.json')) if self.source.bike_profile_path.is_dir() else [self.source.bike_profile_path]
+                self.bike_profile_sha256 = _sha256_jsonable([(str(p), _sha256_file(p) if p.is_file() else None) for p in profile_files])
         identity_inputs = {
                 "input_kind": input_kind,
                 "raw_session_identity": raw_session_identity,
@@ -2366,6 +2232,7 @@ class ImportSourceRunner:
 
         try:
             run_id = self._ensure_import_batch_run(batch)
+            export_settings_snapshot = self._export_settings_snapshot()
             self._emit_progress(
                 progress_callback,
                 "archive_processing_started",
@@ -2375,7 +2242,8 @@ class ImportSourceRunner:
                 processing_key=candidate.processing_key,
                 **archive_progress,
             )
-            record = self.import_candidate(candidate, batch=batch)
+            record = self.import_candidate(candidate, batch=batch, export_settings_snapshot=export_settings_snapshot)
+            self._emit_export_progress(record, progress_callback, archive_progress)
             if remote_acquisition is not None and deferred_remote_postprocess is not None:
                 summary_record = record
                 deferred_remote_postprocess.append(
@@ -2417,6 +2285,8 @@ class ImportSourceRunner:
                 "updated_at": _utcnow_iso(),
                 "error": f"{type(exc).__name__}: {exc}",
             }
+            error_record.update(getattr(exc, 'export_context', {}))
+            self._emit_export_progress(error_record, progress_callback, archive_progress)
             self.state.upsert(candidate.processing_key, error_record)
             if remote_acquisition is not None:
                 self._record_logger_wifi_failure(
@@ -2691,7 +2561,10 @@ class ImportSourceRunner:
         )
 
         with self.lock:
-            self._ensure_runtime_config_loaded()
+            try:
+                self._ensure_runtime_config_loaded()
+            except (OSError, ValueError):
+                logger.warning('Analysis configuration unavailable; recorded BDQ exports can still run', exc_info=True)
             batch = ImportRunBatch(run_description_override=_optional_text(run_description_override))
             fit_batch_prepared = False
 
@@ -2771,22 +2644,40 @@ class ImportSourceRunner:
         candidate: ImportArchiveCandidate,
         *,
         batch: Optional[ImportRunBatch] = None,
+        export_settings_snapshot: Optional[Mapping[str, Any]] = None,
     ) -> Dict[str, Any]:
-        self._ensure_runtime_config_loaded()
         if batch is None:
             batch = ImportRunBatch()
         run_id: Optional[str] = None
         session_id: Optional[str] = None
         session_artifacts_started = False
         added_to_batch = False
-        preprocess_profile_path = self._resolve_preprocess_profile_path()
-        bike_profile_path = None if candidate.byb_context is not None else self._resolve_bike_profile_path()
+        preprocess_profile_path = None
+        bike_profile_path = None
+        export_records = []
+        export_settings = (copy.deepcopy(dict(export_settings_snapshot)) if export_settings_snapshot is not None
+                           else self._export_settings_snapshot())
         import_started = time.perf_counter()
         stage_timings: Dict[str, float] = {}
         preprocess_timings: Optional[Mapping[str, Any]] = None
 
         try:
             run_id = self._ensure_import_batch_run(batch)
+            # Match preprocess_session's final identity, not the intermediate
+            # BDQ loader ID: non-BYB inputs use their data filename stem.
+            if candidate.byb_context is not None:
+                session_id = str(candidate.byb_context['session']['session_id'])
+            elif candidate.contract is not None:
+                session_id = candidate.contract.session_stem
+            else:
+                session_id = candidate.claimed_archive_path.stem
+            export_records.extend(generate_exports(self.store.root, export_settings, phase='recorded',
+                source=candidate.claimed_archive_path, input_kind=candidate.input_kind, run_id=run_id, session_id=session_id))
+            if candidate.input_kind == 'bdq':
+                self._validate_bdq_input(candidate.claimed_archive_path)
+            self._ensure_runtime_config_loaded()
+            preprocess_profile_path = self._resolve_preprocess_profile_path()
+            bike_profile_path = None if candidate.byb_context is not None else self._resolve_bike_profile_path()
             with tempfile.TemporaryDirectory(
                 prefix=f"{self.source.source_id}_",
                 dir=str(self.source.staging_dir),
@@ -2964,12 +2855,10 @@ class ImportSourceRunner:
                         metrics_df=metrics_df,
                     )
 
-                data_syn_bike_export_record = self._write_data_syn_bike_outputs_if_enabled(
-                    session=session,
-                    run_id=run_id,
-                    session_id=session_id,
-                    bike_profile_path=bike_profile_path,
-                )
+                export_records.extend(generate_exports(self.store.root, export_settings, phase='processed',
+                    source=candidate.claimed_archive_path, input_kind=candidate.input_kind, run_id=run_id,
+                    session_id=session_id, session=session, bike_profile_path=bike_profile_path))
+                data_syn_bike_export_record = next((r for r in export_records if r['format'] == 'data_syn_bike'), None)
                 session_note_record = self._write_draft_session_note_if_enabled(
                     run_id=run_id,
                     session_id=session_id,
@@ -2983,6 +2872,7 @@ class ImportSourceRunner:
                     data_syn_bike_export_record=data_syn_bike_export_record,
                     session_note_record=session_note_record,
                 )
+                archive_import_config['exports'] = export_records
                 if candidate.byb_context is not None:
                     archive_import_config.update({
                         "byb_snapshot": f"runs/{run_id}/sessions/{session_id}/source/byb/manifest.json",
@@ -3034,6 +2924,8 @@ class ImportSourceRunner:
                 record["bdq_sha256"] = candidate.archive_sha256
             if session_note_record is not None:
                 record["session_note"] = session_note_record
+            record['exports'] = export_records
+            mark_export_analysis(self.store.root, export_records, status='succeeded')
             self.state.upsert(candidate.processing_key, record)
             logger.info(
                 "Imported %s -> run=%s session=%s",
@@ -3043,7 +2935,13 @@ class ImportSourceRunner:
             )
             return record
 
-        except Exception:
+        except Exception as exc:
+            if run_id and session_id and not any(r['format'] != 'csv' for r in export_records):
+                export_records.extend(generate_exports(self.store.root, export_settings, phase='processed',
+                    source=candidate.claimed_archive_path, input_kind=candidate.input_kind,
+                    run_id=run_id, session_id=session_id))
+            mark_export_analysis(self.store.root, export_records, status='failed', error=f'{type(exc).__name__}: {exc}')
+            exc.export_context = {'exports': export_records, 'run_id': run_id, 'session_id': session_id}
             if added_to_batch and session_id is not None:
                 batch.remove_session(session_id)
                 if batch.session_ids:
@@ -3088,7 +2986,8 @@ class ImportSourceRunner:
         base = _compact_import_run_id(self.source.source_id)
         run_id = base
         suffix = 1
-        while self.store.run_dir(run_id).exists():
+        while (self.store.run_dir(run_id).exists() or
+               any(path.is_dir() for path in (self.store.root / 'exports').glob(f'*/{run_id}'))):
             run_id = f"{base}_{suffix:02d}"
             suffix += 1
         return run_id

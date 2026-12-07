@@ -27,6 +27,8 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from .export_dialogs import ExportSettingsDialog, ExportResultsDialog, OUTCOME_LABELS
+from bodaqs_analysis.library_exports import export_settings_summary, FORMAT_NAMES
 from bodaqs_analysis.byb import load_byb_setup
 
 try:
@@ -1074,7 +1076,6 @@ class ImportAgentManagerWindow:
         self.source_name_var = tk.StringVar(value=str(args.source_name))
         self.source_type_choice_var = tk.StringVar(value=_SOURCE_TYPE_LABELS[SOURCE_TYPE_FILESYSTEM_ARCHIVE])
         self.run_tz_label_var = tk.StringVar(value=str(args.run_tz_label or "LOCAL"))
-        self.data_syn_bike_export_var = tk.BooleanVar(value=bool(args.data_syn_bike_export))
         self.attach_session_note_var = tk.BooleanVar(value=bool(args.attach_session_note))
         self.session_auto_name_var = tk.BooleanVar(value=False)
         self.session_name_base_var = tk.StringVar(value="")
@@ -1307,7 +1308,7 @@ class ImportAgentManagerWindow:
         try:
             checkbox_column_width = max(
                 int(self.root.tk.call("font", "measure", heading_font, heading))
-                for heading in ("Enabled", "Reprocess", "Add Note", "Syn Export")
+                for heading in ("Enabled", "Reprocess", "Add Note", "Exports")
             ) + 24
         except tk.TclError:
             checkbox_column_width = 82
@@ -1321,18 +1322,18 @@ class ImportAgentManagerWindow:
         libraries_frame.rowconfigure(0, weight=1)
         libraries_tree = ttk.Treeview(
             libraries_frame,
-            columns=("display_name", "syn_export"),
+            columns=("display_name", "exports"),
             show="headings",
             height=9,
             style="ManagerLibraries.Treeview",
         )
         libraries_tree.heading("display_name", text="Library Name", anchor="w")
-        libraries_tree.heading("syn_export", text="Syn Export", anchor="w")
+        libraries_tree.heading("exports", text="Exports", anchor="w")
         libraries_tree.column("display_name", width=150, minwidth=150, anchor="w", stretch=False)
         libraries_tree.column(
-            "syn_export",
-            width=checkbox_column_width,
-            minwidth=checkbox_column_width,
+            "exports",
+            width=140,
+            minwidth=100,
             anchor="center",
             stretch=False,
         )
@@ -1504,11 +1505,6 @@ class ImportAgentManagerWindow:
             browse_command=lambda: self._choose_directory(self.libraries_root_var, "Choose libraries root"),
         )
         self._add_text_row(parent=library_frame, row=1, label="Library name", variable=self.library_name_var)
-        ttk.Checkbutton(
-            library_frame,
-            text="Generate data.syn.bike exports",
-            variable=self.data_syn_bike_export_var,
-        ).grid(row=2, column=1, sticky="w", pady=(6, 0), padx=(12, 8))
         self.add_library_button = ttk.Button(library_frame, text="Add Library", command=self._add_library)
         self.add_library_button.grid(row=3, column=1, sticky="w", pady=(8, 0), padx=(12, 8))
 
@@ -2140,6 +2136,18 @@ class ImportAgentManagerWindow:
         label = "Watch" if origin == "watch" else "Import"
         archive_name = str(progress.get("archive_name") or "")
         remote_session_id = str(progress.get("remote_session_id") or "")
+
+        if event == 'export_completed':
+            outcome = progress.get('export_result')
+            if not isinstance(outcome, Mapping):
+                return None
+            kind = FORMAT_NAMES.get(outcome.get('format'), outcome.get('format', 'Unknown'))
+            status = OUTCOME_LABELS.get(outcome.get('status'), 'Unknown')
+            details = [str(item) for item in outcome.get('diagnostics', [])]
+            if outcome.get('persistence_error'):
+                details.append('Could not save export result: ' + str(outcome['persistence_error']))
+            suffix = ': ' + '; '.join(details) if details else ''
+            return f'{label} source {source_id}: {kind} export for {archive_name}: {status}{suffix}.'
 
         if event == "remote_status":
             state = str(progress.get("remote_state") or "unknown")
@@ -2925,11 +2933,7 @@ class ImportAgentManagerWindow:
                 iid=library.library_id,
                 values=(
                     library.display_name,
-                    (
-                        _SOURCE_ENABLED_CHECKED
-                        if getattr(library, "data_syn_bike_export_enabled", False)
-                        else _SOURCE_ENABLED_UNCHECKED
-                    ),
+                    export_settings_summary(library.artifacts_dir),
                 ),
             )
         self._schedule_manager_link_redraw()
@@ -3377,13 +3381,6 @@ class ImportAgentManagerWindow:
             return None
         selection = self.libraries_tree.selection()
         return str(selection[0]) if selection else None
-
-    def _managed_library_syn_export_enabled(self, library_id: str) -> bool:
-        config = self.controller.require_config()
-        for library in config.libraries:
-            if library.library_id == library_id:
-                return bool(getattr(library, "data_syn_bike_export_enabled", False))
-        raise ValueError(f"Unknown library: {library_id}")
 
     def _managed_source_enabled(self, source_id: str) -> bool:
         config = self.controller.require_config()
@@ -4799,7 +4796,7 @@ class ImportAgentManagerWindow:
         if not library_id:
             return None
         self.libraries_tree.selection_set(library_id)
-        self._toggle_library_syn_export(library_id)
+        self._edit_selected_export_settings()
         return "break"
 
     def _on_libraries_tree_context(self, event: tk.Event) -> Optional[str]:
@@ -4811,6 +4808,7 @@ class ImportAgentManagerWindow:
         self.libraries_tree.selection_set(library_id)
         self.libraries_tree.focus(library_id)
         menu = tk.Menu(self.root, tearoff=0)
+        menu.add_command(label="Export settings...", command=self._edit_selected_export_settings)
         menu.add_command(label="Rename library", command=self._rename_selected_library)
         menu.add_command(label="Details", command=self._show_selected_library_details)
         menu.add_separator()
@@ -4974,7 +4972,7 @@ class ImportAgentManagerWindow:
         self._wait_for_manager_dialog(dialog, focus_widget=confirm_entry)
         return bool(result["ok"])
 
-    def _show_details_dialog(self, *, title: str, rows: Sequence[tuple[str, str]]) -> None:
+    def _show_details_dialog(self, *, title: str, rows: Sequence[tuple[str, str]], actions=()) -> None:
         dialog = tk.Toplevel(self.root)
         dialog.title(title)
         dialog.transient(self.root)
@@ -4988,9 +4986,32 @@ class ImportAgentManagerWindow:
             entry.grid(row=row, column=1, sticky="ew", padx=(0, 12), pady=(12 if row == 0 else 4, 4))
         buttons = ttk.Frame(dialog)
         buttons.grid(row=len(rows), column=0, columnspan=2, sticky="e", padx=12, pady=(8, 12))
-        ttk.Button(buttons, text="Close", command=dialog.destroy).grid(row=0, column=0)
+        for index, (label, command) in enumerate(actions):
+            ttk.Button(buttons, text=label, command=command).grid(row=0, column=index, padx=6)
+        ttk.Button(buttons, text="Close", command=dialog.destroy).grid(row=0, column=len(actions))
         dialog.bind("<Escape>", lambda _event: dialog.destroy())
         self._wait_for_manager_dialog(dialog)
+
+    def _edit_selected_export_settings(self) -> None:
+        library_id = self._selected_library_id()
+        if library_id is None:
+            return
+        try:
+            library = self._managed_library_config(library_id)
+            dialog = ExportSettingsDialog(self.root, library.artifacts_dir)
+            dialog.grab_set()
+            self._wait_for_manager_dialog(dialog)
+            self._refresh_ui_from_config()
+        except Exception as exc:
+            messagebox.showerror('Export settings', str(exc), parent=self.root)
+
+    def _show_export_results(self, library) -> None:
+        owner = self.root.grab_current() or self.root
+        dialog = ExportResultsDialog(owner, library.artifacts_dir)
+        dialog.grab_set()
+        self._wait_for_manager_dialog(dialog, owner=owner)
+        if owner is not self.root and owner.winfo_exists():
+            owner.grab_set()
 
     def _show_selected_library_details(self) -> None:
         library_id = self._selected_library_id()
@@ -5007,7 +5028,9 @@ class ImportAgentManagerWindow:
             rows=(
                 ("Library ID", str(library.library_id)),
                 ("Artifacts Directory", str(library.artifacts_dir)),
+                ("Exports", export_settings_summary(library.artifacts_dir)),
             ),
+            actions=(("Export results...", lambda: self._show_export_results(library)),),
         )
 
     def _edit_selected_byb_settings(self) -> None:
@@ -5535,34 +5558,6 @@ class ImportAgentManagerWindow:
             f"{'Enabled' if enabled else 'Disabled'} reprocessing for source '{source_id}'."
         )
 
-    def _toggle_selected_library_syn_export(self) -> None:
-        library_id = self._selected_library_id()
-        if library_id is None:
-            messagebox.showinfo(
-                _APP_DISPLAY_NAME,
-                "Select a library first.",
-                parent=self.root,
-            )
-            return
-        self._toggle_library_syn_export(library_id)
-
-    def _toggle_library_syn_export(self, library_id: str) -> None:
-        if not self._guard_watch_inactive(action_label="Toggle Syn Export"):
-            return
-        try:
-            enabled = not self._managed_library_syn_export_enabled(library_id)
-            self.controller.set_library_data_syn_bike_export_enabled(library_id, enabled)
-        except Exception as exc:
-            self._set_manager_status(f"Toggle syn export failed: {exc}")
-            messagebox.showerror(_APP_DISPLAY_NAME, str(exc), parent=self.root)
-            return
-        self._refresh_ui_from_config()
-        if self.libraries_tree is not None and self.libraries_tree.exists(library_id):
-            self.libraries_tree.selection_set(library_id)
-        self._set_manager_status(
-            f"{'Enabled' if enabled else 'Disabled'} data.syn.bike exports for library '{library_id}'."
-        )
-
     def _selected_library_id_from_choice(self) -> Optional[str]:
         label = self.source_library_choice_var.get().strip()
         return self._library_choice_map.get(label)
@@ -5859,7 +5854,7 @@ class ImportAgentManagerWindow:
                 source_type=source_type,
                 logger_wifi=logger_wifi,
                 run_tz_label=self.run_tz_label_var.get().strip() or "LOCAL",
-                data_syn_bike_export_enabled=bool(self.data_syn_bike_export_var.get()),
+                data_syn_bike_export_enabled=False,
                 attach_session_note_on_import=bool(self.attach_session_note_var.get()),
                 session_auto_name_enabled=bool(self.session_auto_name_var.get()),
                 session_name_base=self._session_name_base_from_form(),
@@ -6058,7 +6053,7 @@ class ImportAgentManagerWindow:
         try:
             library = self.controller.add_library(
                 display_name=self.library_name_var.get(),
-                data_syn_bike_export_enabled=bool(self.data_syn_bike_export_var.get()),
+                data_syn_bike_export_enabled=False,
                 overwrite=bool(self.overwrite_var.get()),
             )
         except Exception as exc:

@@ -1,6 +1,6 @@
 # BODAQS
 
-Shared language for the logger, sensor nodes and recorded sensor data.
+Shared language for bicycle data acquisition, session processing, libraries and analysis.
 
 ## Language
 
@@ -11,6 +11,7 @@ is prohibited.
 **USB drive access**:
 Access to the A8 logger's SD card as a writable drive on a connected computer,
 available only while the logger is in upload mode.
+
 **Best-effort recording**:
 A recording policy that allows available, usable requested sensors to participate
 when other requested sensors are unavailable, while making omissions explicit.
@@ -85,3 +86,22 @@ The coordinate axes in which an IMU measures acceleration and angular velocity.
 The forward, left and up coordinate axes of the bicycle assembly carrying an
 IMU. For a frame-mounted IMU these coincide with the bicycle body frame;
 steering and suspension motion can change that relationship for other mounts.
+
+**Export settings**:
+A library's choices about which exports to generate and how those exports are
+configured.
+
+**Automated export**:
+An export generated as part of processing a session for use outside BODAQS.
+
+**CSV export**:
+A flat-file representation of a BDQ recording, with a CSV file for each exported
+recorded stream and accompanying JSON metadata.
+
+**Compatibility export**:
+An export of session data in a form accepted by another suspension-analysis
+application.
+
+**Export result**:
+The recorded outcome of an export attempt for one recording, processing run
+and export type.
