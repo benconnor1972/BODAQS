@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 
+// Optional legacy activity callback; full recording/storage ownership is also
+// checked by the manager, including preparation and unfinished finalization.
 typedef bool (*UploadModeLoggingActiveFn)();
 
 namespace UploadModeManager {

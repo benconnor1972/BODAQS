@@ -307,7 +307,7 @@ def _validate_v2_metadata(metadata: Mapping[str, Any]) -> None:
             raise ValueError(f"BDQ v2 metadata has an invalid {field_name}")
     if metadata.get("log_format") != "bodaqs_multi_stream_binary":
         raise ValueError("BDQ v2 metadata has the wrong log_format")
-    if metadata.get("native_stream_contract") != "bodaqs.native_stream.v1":
+    if metadata.get("native_stream_contract") not in {"bodaqs.native_stream.v1", "bodaqs.native_stream.v2"}:
         raise ValueError("BDQ v2 metadata has an unsupported native_stream_contract")
     created_unix_us = metadata.get("created_unix_us")
     if not isinstance(created_unix_us, int) or created_unix_us < 0:
@@ -326,8 +326,58 @@ def _validate_v2_metadata(metadata: Mapping[str, Any]) -> None:
         raise ValueError("BDQ v2 metadata has an invalid logger_monotonic_clock")
 
 
+def _payload_schema(descriptor: Mapping[str, Any]) -> Any:
+    acquisition = descriptor.get("acquisition")
+    return acquisition.get("payload_schema") if isinstance(acquisition, Mapping) else None
+
+
+def bdq_measurement_stream_keys(catalog: Mapping[str, Any]) -> list[str]:
+    """Physical measurement evidence includes retained encoded CAN sample units."""
+    return [descriptor["stream_key"] for descriptor in _stream_descriptors(catalog)
+            if any(channel.get("class") == "signal" for channel in _schema_channels(descriptor))
+            or _payload_schema(descriptor) in {"bodaqs.can_imu_packets.v1", "bodaqs.can_imu_units.v1", "bodaqs.can_imu_units.v2"}]
+
+
+def _validate_can_payload_schema(descriptor: Mapping[str, Any]) -> None:
+    schema = _payload_schema(descriptor)
+    if schema not in {"bodaqs.can_imu6.v1", "bodaqs.can_timing_evidence.v1", "bodaqs.can_imu_packets.v1", "bodaqs.can_imu_units.v1", "bodaqs.can_imu_units.v2"}:
+        return
+    layout = {0: "uint32", 4: "uint32", 8: "uint16"}
+    if schema in ("bodaqs.can_imu_units.v1", "bodaqs.can_imu_units.v2"):
+        size = 260 if schema.endswith('.v1') else descriptor.get("record_size_bytes")
+        if size not in ((260,) if schema.endswith('.v1') else (516, 1028)):
+            raise ValueError("invalid bulk sample-unit recording geometry")
+        layout.update({offset: "uint32" for offset in (12, 16, 24, 28, 32)})
+        layout.update({36: "uint8", 37: "uint8", 38: "uint8", 40: "uint16"})
+        layout.update({offset: "uint32" for offset in range(44, size, 4)})
+    elif schema == "bodaqs.can_imu_packets.v1":
+        size = 100
+        layout.update({offset: "uint32" for offset in range(12, 32, 4)})
+        layout.update({32: "uint16", 34: "uint8", 35: "uint8", 36: "uint16", 38: "uint8"})
+        layout.update({offset: "int16" for offset in range(40, 100, 2)})
+    elif schema == "bodaqs.can_imu6.v1":
+        size = 28
+        layout.update({12: "uint32", **{offset: "int16" for offset in range(16, 28, 2)}})
+    else:
+        size = 224
+        layout.update({offset: "uint32" for offset in range(16, 84, 4)})
+        layout.update({offset: "uint32" for offset in range(88, 140, 4)})
+        layout.update({offset: "uint32" for offset in range(144, 168, 4)})
+        layout.update({offset: "uint32" for offset in (172, 176, 180, 188, 192, 196)})
+        layout.update({offset: "uint8" for offset in (12, 13, 14, 84, 85, 86, 87, 168, 184, 185, 186, 200, 201, 202)})
+        layout.update({offset: "uint16" for offset in (140, 142, 170, 204, 206, 208)})
+    declared = [(channel["byte_offset"], channel["storage_type"].lower())
+                for channel in _schema_channels(dict(descriptor))]
+    if (descriptor.get("record_size_bytes") != size
+            or len(declared) != len(layout) or dict(declared) != layout):
+        raise ValueError(f"BDQ v2 stream {descriptor['stream_id']} has an invalid {schema} payload schema")
+    timebase = descriptor["timebase"]
+    if timebase.get("native_tick_modulus") != 1 << 32:
+        raise ValueError(f"BDQ v2 stream {descriptor['stream_id']} payload schema requires uint32 ticks")
+
+
 def _validate_stream_catalog(catalog: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
-    if catalog.get("schema_format") != "bdq.stream_catalog.v1":
+    if catalog.get("schema_format") not in {"bdq.stream_catalog.v1", "bdq.stream_catalog.v2"}:
         raise ValueError("BDQ v2 stream catalog has an unsupported schema_format")
     if catalog.get("endianness") != "little":
         raise ValueError("BDQ v2 stream catalog is not little-endian")
@@ -407,8 +457,25 @@ def _validate_stream_catalog(catalog: Mapping[str, Any]) -> dict[int, dict[str, 
                     f"BDQ v2 stream {stream_id} has an invalid {field_name} prefix field"
                 )
 
+        _validate_can_payload_schema(descriptor)
+        if _payload_schema(descriptor) == "bodaqs.analog_counts.v1":
+            expected = {"host_high_us": ("uint32", 12), "raw_count": ("int32", 16),
+                        "acquisition_start_low_us": ("uint32", 20), "acquisition_start_high_us": ("uint32", 24)}
+            if descriptor.get("record_size_bytes") != 28 or descriptor.get("clock_id") != "logger_monotonic" or any(channel_lookup.get(key) != value for key, value in expected.items()):
+                raise ValueError("Unsupported analog count payload contract")
         by_id[stream_id] = descriptor
         keys.add(stream_key)
+    if catalog.get("schema_format") == "bdq.stream_catalog.v2":
+        system = [stream for stream in by_id.values() if stream.get("stream_key") == "system"]
+        if len(system) != 1:
+            raise ValueError("Profile recordings require one logger/system stream")
+        descriptor = system[0]
+        expected = {"host_high_us": ("uint32", 12), "event_kind": ("uint32", 16), "reason_code": ("uint32", 20)}
+        layout = {channel["field"]: (channel["storage_type"], channel["byte_offset"]) for channel in _schema_channels(descriptor)}
+        if (descriptor.get("stream_kind") != "system" or descriptor.get("clock_id") != "logger_monotonic"
+                or _payload_schema(descriptor) != "bodaqs.logger_control.v1" or descriptor.get("record_size_bytes") != 24
+                or any(layout.get(key) != value for key, value in expected.items())):
+            raise ValueError("Unsupported profile logger/system payload contract")
     return by_id
 
 
@@ -497,6 +564,7 @@ def _summarize_stream_data_chunk(
         )
     tick_modulus = int(descriptor["timebase"]["native_tick_modulus"])
     last_record_sequence: int | None = None
+    last_source_segment: int | None = None
     for index in range(count):
         record_offset = STREAM_DATA_HEADER_STRUCT.size + index * record_size
         sequence, native_tick, _status, prefix_reserved = STREAM_RECORD_PREFIX_STRUCT.unpack_from(
@@ -506,7 +574,16 @@ def _summarize_stream_data_chunk(
             raise ValueError(
                 f"stream-data chunk {chunk.sequence_number} first sequence does not match first record"
             )
-        if last_record_sequence is not None:
+        source_segment = None
+        if _payload_schema(descriptor) == "bodaqs.can_imu6.v1":
+            source_segment = struct.unpack_from("<I", chunk.payload, record_offset + 12)[0]
+            if source_segment == 0:
+                raise ValueError(f"stream-data chunk {chunk.sequence_number} has zero source segment")
+        elif _payload_schema(descriptor) == "bodaqs.can_timing_evidence.v1":
+            reserved_offsets = (15, 169, 187, 203, *range(210, 224))
+            if any(chunk.payload[record_offset + offset] for offset in reserved_offsets):
+                raise ValueError(f"stream-data chunk {chunk.sequence_number} has nonzero evidence reserved byte")
+        if last_record_sequence is not None and source_segment == last_source_segment:
             sequence_delta = (sequence - last_record_sequence) & 0xFFFFFFFF
             if sequence_delta == 0 or sequence_delta >= 0x80000000:
                 raise ValueError(
@@ -521,6 +598,7 @@ def _summarize_stream_data_chunk(
                 f"stream-data chunk {chunk.sequence_number} record {index} has nonzero record-prefix reserved field"
             )
         last_record_sequence = sequence
+        last_source_segment = source_segment
 
     observations = _decode_time_observations(
         chunk,
@@ -595,6 +673,9 @@ def _read_bdq_bytes(input_path: Path, data: bytes) -> BdqReadResult:
                 elif header.format_major == 2 and not stream_catalog:
                     stream_catalog = _decode_json_payload(chunk)
                     stream_descriptors = _validate_stream_catalog(stream_catalog)
+                    expected_contract = "bodaqs.native_stream.v2" if stream_catalog.get("schema_format") == "bdq.stream_catalog.v2" else "bodaqs.native_stream.v1"
+                    if metadata.get("native_stream_contract") != expected_contract:
+                        raise ValueError("BDQ v2 metadata and catalogue semantic contracts disagree")
                     if metadata and metadata.get("stream_count") != len(stream_descriptors):
                         raise ValueError(
                             "BDQ v2 metadata stream_count does not match the stream catalog"
@@ -645,9 +726,14 @@ def validate_bdq_importable(info: BdqReadResult) -> None:
     if info.header.format_major == 2:
         if not info.stream_catalog:
             raise ValueError("BDQ v2 file has no stream catalog chunk")
-        primary_id = info._primary_stream_id()
-        if primary_id is None or info.stream_record_count(primary_id) <= 0:
-            raise ValueError("BDQ v2 file has no decodable primary stream records")
+        if info.stream_catalog.get("schema_format") == "bdq.stream_catalog.v2":
+            bounds = recording_session_bounds(info.path, info=info)
+            if bounds["start_host_us"] is None:
+                raise ValueError("Profile recording has no retained acquisition START evidence")
+        else:
+            primary_id = info._primary_stream_id()
+            if primary_id is None or info.stream_record_count(primary_id) <= 0:
+                raise ValueError("BDQ v2 file has no decodable primary stream records")
     elif not info.channel_schema:
         raise ValueError("BDQ file has no channel schema chunk")
     if info.sample_count <= 0:
@@ -1005,6 +1091,7 @@ def _align_observed_stream(
     descriptor: Mapping[str, Any],
     observations: Sequence[BdqTimeObservation],
     logger_origin_us: float,
+    *, preserve_unanchored: bool = False,
 ) -> pd.DataFrame:
     if frame.empty or not observations:
         return frame
@@ -1123,70 +1210,71 @@ def _align_observed_stream(
     if not np.isfinite(predicted_host_us).any():
         return frame
 
-    # Very short post-recovery epochs may contain no timing observation. Place
-    # those records by nominal elapsed sensor time next to the nearest anchored
-    # epoch. This is explicitly reported as unanchored rather than silently
-    # combining two source-clock epochs in one fit.
-    nominal_step_us = max(float(tick_period_us), 1.0)
-    epoch_indices = [
-        np.flatnonzero(clock_epochs == epoch) for epoch in unique_epochs
-    ]
-    epoch_position = 0
-    while epoch_position < len(unique_epochs):
-        indices = epoch_indices[epoch_position]
-        if np.isfinite(predicted_host_us[indices]).all():
-            epoch_position += 1
-            continue
-        run_start = epoch_position
-        while (
-            epoch_position < len(unique_epochs) and
-            not np.isfinite(predicted_host_us[epoch_indices[epoch_position]]).all()
-        ):
-            epoch_position += 1
-        run_end = epoch_position
+    monotonic_adjustments: list[dict[str, Any]] = []
+    if not preserve_unanchored:
+        # Very short post-recovery epochs may contain no timing observation. Place
+        # those records by nominal elapsed sensor time next to the nearest anchored
+        # epoch. This is explicitly reported as unanchored rather than silently
+        # combining two source-clock epochs in one fit.
+        nominal_step_us = max(float(tick_period_us), 1.0)
+        epoch_indices = [
+            np.flatnonzero(clock_epochs == epoch) for epoch in unique_epochs
+        ]
+        epoch_position = 0
+        while epoch_position < len(unique_epochs):
+            indices = epoch_indices[epoch_position]
+            if np.isfinite(predicted_host_us[indices]).all():
+                epoch_position += 1
+                continue
+            run_start = epoch_position
+            while (
+                epoch_position < len(unique_epochs) and
+                not np.isfinite(predicted_host_us[epoch_indices[epoch_position]]).all()
+            ):
+                epoch_position += 1
+            run_end = epoch_position
 
-        if run_start > 0:
+            if run_start > 0:
+                cursor_us = (
+                    float(predicted_host_us[epoch_indices[run_start - 1][-1]]) +
+                    nominal_step_us
+                )
+                for missing_position in range(run_start, run_end):
+                    missing_indices = epoch_indices[missing_position]
+                    elapsed_us = (
+                        record_ticks[missing_indices].astype(np.float64) -
+                        float(record_ticks[missing_indices[0]])
+                    ) * tick_period_us
+                    predicted_host_us[missing_indices] = cursor_us + elapsed_us
+                    cursor_us = float(predicted_host_us[missing_indices[-1]]) + nominal_step_us
+                continue
+
+            if run_end >= len(unique_epochs):
+                return frame
             cursor_us = (
-                float(predicted_host_us[epoch_indices[run_start - 1][-1]]) +
-                nominal_step_us
+                float(predicted_host_us[epoch_indices[run_end][0]]) - nominal_step_us
             )
-            for missing_position in range(run_start, run_end):
+            for missing_position in range(run_end - 1, run_start - 1, -1):
                 missing_indices = epoch_indices[missing_position]
                 elapsed_us = (
                     record_ticks[missing_indices].astype(np.float64) -
                     float(record_ticks[missing_indices[0]])
                 ) * tick_period_us
-                predicted_host_us[missing_indices] = cursor_us + elapsed_us
-                cursor_us = float(predicted_host_us[missing_indices[-1]]) + nominal_step_us
-            continue
+                start_us = cursor_us - float(elapsed_us[-1])
+                predicted_host_us[missing_indices] = start_us + elapsed_us
+                cursor_us = start_us - nominal_step_us
 
-        if run_end >= len(unique_epochs):
-            return frame
-        cursor_us = (
-            float(predicted_host_us[epoch_indices[run_end][0]]) - nominal_step_us
-        )
-        for missing_position in range(run_end - 1, run_start - 1, -1):
-            missing_indices = epoch_indices[missing_position]
-            elapsed_us = (
-                record_ticks[missing_indices].astype(np.float64) -
-                float(record_ticks[missing_indices[0]])
-            ) * tick_period_us
-            start_us = cursor_us - float(elapsed_us[-1])
-            predicted_host_us[missing_indices] = start_us + elapsed_us
-            cursor_us = start_us - nominal_step_us
-
-    monotonic_adjustments: list[dict[str, Any]] = []
-    previous_last_us: Optional[float] = None
-    for epoch in unique_epochs:
-        indices = np.flatnonzero(clock_epochs == epoch)
-        if previous_last_us is not None and predicted_host_us[indices[0]] <= previous_last_us:
-            shift_us = previous_last_us + nominal_step_us - predicted_host_us[indices[0]]
-            predicted_host_us[indices] += shift_us
-            monotonic_adjustments.append({
-                "clock_epoch": epoch,
-                "shift_us": float(shift_us),
-            })
-        previous_last_us = float(predicted_host_us[indices[-1]])
+        previous_last_us: Optional[float] = None
+        for epoch in unique_epochs:
+            indices = np.flatnonzero(clock_epochs == epoch)
+            if previous_last_us is not None and predicted_host_us[indices[0]] <= previous_last_us:
+                shift_us = previous_last_us + nominal_step_us - predicted_host_us[indices[0]]
+                predicted_host_us[indices] += shift_us
+                monotonic_adjustments.append({
+                    "clock_epoch": epoch,
+                    "shift_us": float(shift_us),
+                })
+            previous_last_us = float(predicted_host_us[indices[-1]])
 
     out = frame.copy()
     out["time_s"] = (predicted_host_us - logger_origin_us) / 1_000_000.0
@@ -1223,8 +1311,98 @@ def _align_observed_stream(
     return out
 
 
-def bdq_to_stream_dataframes(input_path: str | Path) -> dict[str, pd.DataFrame]:
-    """Decode every BDQ v2 stream onto its native clock without merging grids."""
+def _is_imu_stream_descriptor(descriptor: Mapping[str, Any]) -> bool:
+    for channel in _schema_channels(dict(descriptor)):
+        quantity = str(channel.get("quantity") or "").strip().lower()
+        vector_group = str(channel.get("vector_group") or "").strip().lower()
+        if quantity in {
+            "linear_acceleration",
+            "linear_acceleration_raw",
+            "angular_velocity",
+            "angular_velocity_raw",
+        } or vector_group in {"accel", "accel_raw", "gyro", "gyro_raw"}:
+            return True
+    return False
+
+
+def _trim_imu_streams_to_primary_interval(
+    frames: dict[str, pd.DataFrame],
+    descriptors_by_id: Mapping[int, Mapping[str, Any]],
+) -> None:
+    primary = frames.get("primary")
+    if not isinstance(primary, pd.DataFrame) or primary.empty or "time_s" not in primary:
+        return
+    primary_time = pd.to_numeric(primary["time_s"], errors="coerce")
+    finite_primary = primary_time[np.isfinite(primary_time)]
+    if finite_primary.empty:
+        return
+    start_s = float(finite_primary.iloc[0])
+    end_s = float(finite_primary.iloc[-1])
+    if end_s < start_s:
+        start_s, end_s = end_s, start_s
+
+    for descriptor in descriptors_by_id.values():
+        stream_key = str(descriptor.get("stream_key") or "")
+        if stream_key == "primary" or not _is_imu_stream_descriptor(descriptor):
+            continue
+        frame = frames.get(stream_key)
+        if not isinstance(frame, pd.DataFrame) or frame.empty or "time_s" not in frame:
+            continue
+        time_s = pd.to_numeric(frame["time_s"], errors="coerce")
+        keep = np.isfinite(time_s) & (time_s >= start_s) & (time_s <= end_s)
+        if _payload_schema(descriptor) == "bodaqs.can_imu6.v1":
+            # Unknown alignment cannot prove that a valid sample is outside
+            # the recording's primary interval.
+            keep |= ~np.isfinite(time_s)
+        original_count = len(frame.index)
+        attrs = dict(frame.attrs)
+        trimmed = frame.loc[keep].reset_index(drop=True)
+        trimmed.attrs.update(attrs)
+        trimmed.attrs["bdq_primary_interval_trim"] = {
+            "primary_start_s": start_s,
+            "primary_end_s": end_s,
+            "records_before": original_count,
+            "records_after": len(trimmed.index),
+            "records_trimmed": original_count - len(trimmed.index),
+        }
+        frames[stream_key] = trimmed
+
+
+def _recording_bounds_from_records(info: BdqReadResult, records: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+    start = stop = None
+    for record in records:
+        kind = int(record["event_kind"])
+        host = (int(record["host_high_us"]) << 32) | int(record["native_tick"])
+        if kind == 1 and start is None and stop is None:
+            start = host
+        elif kind == 2 and start is not None and stop is None and host >= start:
+            stop = host
+        else:
+            raise ValueError("Invalid or repeated logger acquisition boundary")
+    return {"clock_id": "logger_monotonic", "start_host_us": start, "stop_host_us": stop,
+            "tail_status": "bounded" if stop is not None else "unknown",
+            "finalization": "complete" if info.final_summary else "unknown"}
+
+
+def recording_session_bounds(input_path: str | Path, *, info: BdqReadResult | None = None) -> dict[str, Any]:
+    """Explicit acquisition scope, never inferred from RTC, file or signal bounds."""
+    info = info or read_bdq(input_path)
+    if info.stream_catalog.get("schema_format") != "bdq.stream_catalog.v2":
+        return {"clock_id": "logger_monotonic", "start_host_us": None, "stop_host_us": None,
+                "tail_status": "legacy_signal_bounds", "finalization": "complete" if info.final_summary else "unknown"}
+    return _recording_bounds_from_records(info, iter_bdq_stream_records(input_path, "system"))
+
+
+def bdq_to_stream_dataframes(
+    input_path: str | Path,
+    *,
+    trim_imu_to_primary_interval: bool = False,
+) -> dict[str, pd.DataFrame]:
+    """Decode every BDQ v2 stream without merging its native sample grid.
+
+    Set ``trim_imu_to_primary_interval`` for normal session semantics. Leaving
+    it false preserves every raw record in the BDQ for forensic inspection.
+    """
     path = Path(input_path)
     data = path.read_bytes()
     info = _read_bdq_bytes(path, data)
@@ -1248,7 +1426,25 @@ def bdq_to_stream_dataframes(input_path: str | Path) -> dict[str, pd.DataFrame]:
         stream_key = str(descriptor["stream_key"])
         df = pd.DataFrame.from_records(records_by_id[stream_id])
         if not df.empty:
-            df = _decorate_native_time(df, descriptor)
+            if _payload_schema(descriptor) in {"bodaqs.can_imu6.v1", "bodaqs.can_timing_evidence.v1"}:
+                # Raw CAN evidence is not a clock mapping. In particular a
+                # segment change does not prove a clock reset, and receipt
+                # time cannot stand in for acquisition time. Mapping these
+                # explicit domains is a separate analysis operation.
+                if _payload_schema(descriptor) == "bodaqs.can_imu6.v1":
+                    segment_field = next(channel["field"] for channel in _schema_channels(descriptor)
+                                         if channel["byte_offset"] == 12)
+                    df["continuity_segment"] = df[segment_field]
+                df["clock_epoch"] = pd.array([pd.NA] * len(df), dtype="UInt32")
+                df["native_tick_unwrapped"] = pd.array([pd.NA] * len(df), dtype="UInt64")
+                df["native_time_s"] = float("nan")
+                df.attrs["bdq_clock_alignment"] = {
+                    "status": "unknown", "clock_id": descriptor.get("clock_id"),
+                    "reason": "raw evidence retained; clock mapping not established",
+                }
+                df.attrs["bdq_stream_descriptor"] = copy.deepcopy(descriptor)
+            else:
+                df = _decorate_native_time(df, descriptor)
         frames[stream_key] = df
 
     primary_descriptor = next(
@@ -1261,8 +1457,13 @@ def bdq_to_stream_dataframes(input_path: str | Path) -> dict[str, pd.DataFrame]:
     )
     primary = frames.get("primary")
     observations = _observations_by_stream(info)
-    if isinstance(primary_descriptor, Mapping) and isinstance(primary, pd.DataFrame) and not primary.empty:
-        logger_origin_us = _primary_logger_origin_us(
+    profile_contract = info.stream_catalog.get("schema_format") == "bdq.stream_catalog.v2"
+    bounds = None
+    if profile_contract:
+        system_id = next(key for key, descriptor in descriptors_by_id.items() if descriptor["stream_key"] == "system")
+        bounds = _recording_bounds_from_records(info, records_by_id[system_id])
+    if profile_contract or (isinstance(primary_descriptor, Mapping) and isinstance(primary, pd.DataFrame) and not primary.empty):
+        logger_origin_us = bounds["start_host_us"] if profile_contract else _primary_logger_origin_us(
             primary,
             primary_descriptor,
             _logger_reference_us(info, observations),
@@ -1270,19 +1471,69 @@ def bdq_to_stream_dataframes(input_path: str | Path) -> dict[str, pd.DataFrame]:
         for stream_id, descriptor in descriptors_by_id.items():
             stream_key = str(descriptor["stream_key"])
             frame = frames[stream_key]
-            if frame.empty:
+            if profile_contract:
+                frame.attrs["bdq_recording_bounds"] = copy.deepcopy(bounds)
+            if frame.empty or logger_origin_us is None:
+                continue
+            if _payload_schema(descriptor) in {"bodaqs.logger_control.v1", "bodaqs.analog_counts.v1"}:
+                frame["host_monotonic_us"] = [int(high) * (1 << 32) + int(low) for high, low in zip(frame["host_high_us"], frame["native_tick"])]
+                frame["time_s"] = (frame["host_monotonic_us"] - logger_origin_us) / 1e6
+                frame["clock_epoch"] = 0
+                alignment = {"status": "aligned", "clock_id": "logger_monotonic", "origin_host_us": logger_origin_us}
+                if _payload_schema(descriptor) == "bodaqs.analog_counts.v1":
+                    start_us = pd.Series([int(high) * (1 << 32) + int(low) for high, low in zip(frame["acquisition_start_high_us"], frame["acquisition_start_low_us"])], index=frame.index)
+                    if (start_us > frame["host_monotonic_us"]).any():
+                        raise ValueError("Analog acquisition window has reversed bounds")
+                    frame["acquisition_min_time_s"] = (start_us - logger_origin_us) / 1e6
+                    frame["acquisition_max_time_s"] = frame["time_s"]
+                    alignment["timestamp_semantics"] = "verified_read_completion_upper_bound"
+                frame.attrs["bdq_clock_alignment"] = alignment
+                continue
+            if _payload_schema(descriptor) in {"bodaqs.can_imu6.v1", "bodaqs.can_timing_evidence.v1"}:
                 continue
             if descriptor.get("clock_id") == "logger_monotonic":
-                frames[stream_key] = _align_logger_clock_stream(
-                    frame, descriptor, logger_origin_us
-                )
+                # New files cannot place an unknown low-32-bit epoch by
+                # guessing the nearest acquisition origin. A short, complete
+                # interval supplies a unique logger epoch; otherwise retain
+                # untimed evidence until a source timing anchor exists.
+                stop_us = bounds["stop_host_us"] if profile_contract else None
+                modulus = descriptor["timebase"]["native_tick_modulus"]
+                if profile_contract and (stop_us is None or stop_us - logger_origin_us >= modulus):
+                    if observations.get(stream_id):
+                        frames[stream_key] = _align_observed_stream(frame, descriptor, observations[stream_id], logger_origin_us, preserve_unanchored=True)
+                    else:
+                        frame.attrs["bdq_clock_alignment"] = {"status": "unknown", "reason": "logger tick epoch is not anchored"}
+                else:
+                    frames[stream_key] = _align_logger_clock_stream(frame, descriptor, logger_origin_us)
+                    if profile_contract:
+                        result = frames[stream_key]
+                        ticks = pd.to_numeric(result["native_tick"], errors="raise").to_numpy(dtype=np.int64)
+                        result["time_s"] = ((ticks - (logger_origin_us % modulus)) % modulus) / 1e6
+                        result.loc[result["time_s"] > (stop_us-logger_origin_us)/1e6, "time_s"] = np.nan
             elif observations.get(stream_id):
                 frames[stream_key] = _align_observed_stream(
                     frame,
                     descriptor,
                     observations[stream_id],
-                    logger_origin_us,
+                    logger_origin_us, preserve_unanchored=profile_contract,
                 )
+        from .can_timing import map_can_timing
+        map_can_timing(frames, descriptors_by_id, logger_origin_us)
+        if trim_imu_to_primary_interval and not profile_contract:
+            _trim_imu_streams_to_primary_interval(frames, descriptors_by_id)
+    else:
+        from .can_timing import map_can_timing
+        map_can_timing(frames, descriptors_by_id)
+    if profile_contract:
+        for key, frame in frames.items():
+            time = pd.to_numeric(frame.get("time_s", pd.Series(dtype=float)), errors="coerce")
+            finite = time[np.isfinite(time)]
+            frame.attrs["bdq_source_coverage"] = {
+                "retained_records": len(frame), "timed_records": len(finite),
+                "untimed_records": len(frame) - len(finite),
+                "first_time_s": float(finite.min()) if len(finite) else None,
+                "last_time_s": float(finite.max()) if len(finite) else None,
+            }
     return frames
 
 
@@ -1551,6 +1802,8 @@ def _bdq_v2_to_log_metadata(info: BdqReadResult) -> dict[str, Any]:
             or descriptor.get("clock_id") == "logger_monotonic"
             or descriptor.get("stream_id") in observed_stream_ids
         )
+        if _payload_schema(descriptor) in {"bodaqs.can_imu6.v1", "bodaqs.can_timing_evidence.v1"}:
+            has_logger_time = False
         if is_primary:
             primary_descriptor = descriptor
         declared_streams[stream_key] = {
@@ -1602,6 +1855,7 @@ def _bdq_v2_to_log_metadata(info: BdqReadResult) -> dict[str, Any]:
                     "native_nominal": "native_time_s",
                 },
                 "signals": signals,
+                "descriptor": copy.deepcopy(descriptor),
             }
 
     columns: dict[str, Any] = {}
@@ -1655,8 +1909,26 @@ def _bdq_v2_to_log_metadata(info: BdqReadResult) -> dict[str, Any]:
             columns[dataframe_column] = entry
 
     run_stats = dict(info.final_summary) if isinstance(info.final_summary, Mapping) else {}
+    # Retained rows are recoverable evidence, never a session delivery proof.
+    # A valid CRC prefix can end exactly at a chunk boundary without parser errors.
+    footer_present = bool(info.final_summary)
+    run_stats["bdq_finalization"] = {
+        "footer_present": footer_present,
+        "file_status": "finalized" if footer_present and info.final_summary.get("clean_shutdown") is True and not info.detected_errors else "recoverable_prefix",
+        "tail_status": info.final_summary.get("remote_tail_status", "unknown") if footer_present else "unknown",
+        "delivery_scope": "retained_records_only",
+    }
     if info.detected_errors:
         run_stats["bdq_parser_errors"] = list(info.detected_errors)
+
+    qc: dict[str, Any] = {"run_stats": run_stats}
+    embedded_qc = metadata.get("qc")
+    if isinstance(embedded_qc, Mapping):
+        warnings = embedded_qc.get("warnings")
+        if isinstance(warnings, list):
+            qc["warnings"] = copy.deepcopy(warnings)
+    if not footer_present:
+        qc.setdefault("warnings", []).append("bdq_missing_final_summary:tail_unknown")
 
     log_metadata: dict[str, Any] = {
         "contract": {
@@ -1683,7 +1955,7 @@ def _bdq_v2_to_log_metadata(info: BdqReadResult) -> dict[str, Any]:
             "device_id": _text_or_none(metadata.get("device_id")),
             "hardware_version": _text_or_none(metadata.get("hardware_version")),
         },
-        "qc": {"run_stats": run_stats},
+        "qc": qc,
         "bdq": {
             "metadata": dict(metadata),
             "stream_catalog": copy.deepcopy(info.stream_catalog),

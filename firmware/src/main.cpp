@@ -1,3 +1,8 @@
+#include "CanImuCapture.h"
+#include "CpuOccupancy.h"
+#include "BacklogBalance.h"
+#include "StoragePathProbe.h"
+#include "SparseCostProbe.h"
 #include <Arduino.h>
 #include "ButtonManager.h"
 
@@ -7,6 +12,7 @@
 #include "WebServerManager.h"
 #include "WiFi.h"
 #include "ConfigManager.h"
+#include "RecordingProfileStorage.h"
 #include "DisplayManager.h"
 #include "UI.h"
 #include "LoggingManager.h"
@@ -14,6 +20,8 @@
 #include "ButtonBindingTable.h"
 #include "Sensor.h"
 #include "SensorManager.h"
+#include "SensorConfigEdit.h"
+#include "RecordingProfileService.h"
 #include "AnalogPotSensor.h"
 #include "DebugLog.h"
 #include "MenuSystem.h"
@@ -29,6 +37,7 @@
 #include "FirmwareInfo.h"
 #include "esp_system.h"
 #include "AnalogInputManager.h"
+#include "CanMasterManager.h"
 #include "IndicatorManager.h"
 #include "PowerManager.h"
 #include "BoardProfile.h"
@@ -183,7 +192,9 @@ static void applyLogSettings_(const LoggerConfig& cfg) {
 
 
 LoggerConfig g_cfg;  
+#if !BODAQS_PRODUCTION_RECORDING
 TransformRegistry gTransforms;
+#endif
 
 using namespace board;
 
@@ -219,6 +230,15 @@ static void setupBringupDiagnostics_() {
 void setup() {
   
     Serial.begin(115200);
+    Serial.printf("[BUILD] recipe=%s\n",FirmwareInfo::buildRecipe());
+#if BODAQS_SPARSE_COST_PROBE
+    SparseCostProbe::bootModeGate();
+    CpuOccupancy::bootGate();
+#endif
+#if !BODAQS_PRODUCTION_RECORDING
+    BacklogBalance::bootGate();
+    StoragePathProbe::bootGate();
+#endif
     SelectBoard(BoardID::BODAQS_BOARD_PROFILE);
     if (!gBoard) {
       BOOT_LOGE("FATAL: Board not selected\n");
@@ -264,7 +284,14 @@ void setup() {
   //Buffer debug
   static uint32_t g_sampleCounter = 0;
 
-  StorageManager_begin(*gBoard);           
+  StorageManager_begin(*gBoard);
+#if BODAQS_STORAGE_PATH_PROBE || BODAQS_PRODUCTION_RECORDING
+  // Reserve the unchanged persistent stack before Wi-Fi can fragment internal RAM.
+  // Its worker is idle until LoggingManager explicitly submits START.
+  if (!StorageManager_prepareTask()) {
+    BOOT_LOGE("Storage task unavailable; START will retry reservation\n");
+  }
+#endif
 
   applyLogSettings_(g_cfg);
 
@@ -283,12 +310,17 @@ void setup() {
   ConfigManager::begin("/config/loggercfg.txt");
 
 
-  if (!ConfigManager::load(g_cfg)) {
-    LOGW_TAG("CFG", "Load failed, using defaults\n");
-  } else {
-    LOGI_TAG("CFG", "Loaded");
-  }
+  const auto profileLoad = RecordingProfiles::loadFromCard(g_cfg);
+  if (profileLoad == RecordingProfiles::CardLoad::NoJson) {
+    if (!ConfigManager::load(g_cfg)) {
+      ConfigManager::setConfigurationProblem("No valid configuration; restore the SD configuration file");
+      LOGW_TAG("CFG", "Configuration recovery required\n");
+    } else LOGI_TAG("CFG", "Loaded legacy configuration\n");
+  } else if (profileLoad == RecordingProfiles::CardLoad::Unresolved) {
+    LOGW_TAG("CFG", "Configuration recovery required: %s\n", ConfigManager::configurationBlocker().c_str());
+  } else LOGI_TAG("CFG", "Loaded recording profile %s\n", g_cfg.recordingProfileName);
 
+  RecordingProfiles::initializeChangeService();
   applyLogSettings_(g_cfg);
   BOOT_LOGI("SETUP: A ButtonBindingTable::initFromConfig\n");
   if (StartupLog::begin(g_cfg.startupLogToSd)) {
@@ -331,12 +363,17 @@ void setup() {
 
   BOOT_LOGI("SETUP: C buildsensorsfromFromConfig\n");
 
-  SensorManager::buildSensorsFromConfig(g_cfg);
+  char sensorBuildError[128]{};
+  if (!SensorManager::buildSensorsFromConfig(g_cfg, sensorBuildError, sizeof(sensorBuildError))) {
+    ConfigManager::setConfigurationProblem(sensorBuildError);
+  }
   BOOT_LOGI("SETUP: C done\n");
 
   BOOT_LOGI("SETUP: D finalize begin\n");
 
   SensorManager::finalizeBegin();
+  CanMasterManager::begin(*gBoard, g_cfg);
+  SensorManager::discoverHardware(SensorManager::DiscoveryReason::Startup);
     BOOT_LOGI("SETUP: D done\n");
 
   //PROBE("[SENS] debugDump");
@@ -463,7 +500,11 @@ void loop() {
   UploadModeManager::loop();
   StorageManager_loop();       
   WebServerManager::loop();
+  SensorConfigEdit::serviceApplication();
+  RecordingProfiles::serviceChange();
+  CanImuCapture::service();
   LoggingManager::loop();
+  CanMasterManager::loop();
   UI::loop();
   MenuSystem::loop();
   PowerManager::loop();

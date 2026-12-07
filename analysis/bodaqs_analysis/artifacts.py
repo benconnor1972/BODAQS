@@ -226,15 +226,20 @@ def save_session_artifacts(
         store.write_json(store.path_session_stream_meta(run_id, session_id, stream_name), stream_meta)
 
 def load_session_artifacts(store: ArtifactStore, *, run_id: str, session_id: str) -> Dict[str, Any]:
-    df = store.read_df(store.path_session_df(run_id, session_id))
     meta = store.read_json(store.path_session_meta(run_id, session_id))
+    path = store.path_session_df(run_id, session_id)
+    df = (pd.DataFrame() if meta.get("data_layout") == "native_multistream_v1" and not path.exists()
+          else store.read_df(path))
     out: Dict[str, Any] = {"df": df, "meta": meta}
 
     streams_root = store.session_dir(run_id, session_id) / "session" / "streams"
     if streams_root.exists():
         stream_dfs: Dict[str, pd.DataFrame] = {}
         stream_meta: Dict[str, Dict[str, Any]] = {}
+        declared = meta.get("secondary_streams", {}) if meta.get("data_layout") == "native_multistream_v1" else None
         for stream_dir in sorted(p for p in streams_root.iterdir() if p.is_dir()):
+            if declared is not None and stream_dir.name not in declared:
+                continue
             df_path = stream_dir / "df.parquet"
             meta_path = stream_dir / "meta.json"
             if df_path.exists():

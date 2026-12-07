@@ -1,8 +1,12 @@
+#include <new>
 #include "AS5048BAngleSensor.h"
+#include "CalibrationActivity.h"
+#include "RotaryRecordingDescriptor.h"
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
+#include <algorithm>
 #include <string.h>
 
 #include "ConfigManager.h"
@@ -239,6 +243,9 @@ void AS5048BAngleSensor::recordRuntimeEvent_(SensorRuntimeEventType type) const 
 
 void AS5048BAngleSensor::updateReadTransition_(bool readOk) const {
   if (!readOk) {
+#if BODAQS_PRODUCTION_RECORDING
+    if(m_asyncLoggingActive)noteRecordingFailure();
+#endif
     ++m_runtimeReadFailureStreak;
     if (m_runtimeReadFailureStreak > m_runtimeDiagnostics.readFailureStreakMax) {
       m_runtimeDiagnostics.readFailureStreakMax = m_runtimeReadFailureStreak;
@@ -324,7 +331,16 @@ void AS5048BAngleSensor::begin() {
   }
 }
 
+bool AS5048BAngleSensor::shutdown() {
+  I2CBusScheduler::unregisterClient(this);
+  m_asyncLoggingActive = false;
+  m_deferredRecoveryPending = false;
+  m_wire = nullptr;
+  return true;
+}
+
 bool AS5048BAngleSensor::reconfigureFromSpec(const SensorSpec& spec) {
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
   if (spec.type != SensorType::AS5048BAngleI2C) return false;
 
   Params p;
@@ -335,6 +351,9 @@ bool AS5048BAngleSensor::reconfigureFromSpec(const SensorSpec& spec) {
 }
 
 void AS5048BAngleSensor::onLoggingStart() {
+#if BODAQS_PRODUCTION_RECORDING
+  m_recordingOwned=true;
+#endif
   resetSessionRuntimeDiagnostics_();
   m_asyncLoggingActive = true;
   m_asyncNextSeq = 0;
@@ -345,6 +364,9 @@ void AS5048BAngleSensor::onLoggingStart() {
 }
 
 void AS5048BAngleSensor::onLoggingStop() {
+#if BODAQS_PRODUCTION_RECORDING
+  m_countStream.stop();
+#endif
   recordRuntimeEvent_(SensorRuntimeEventType::LoggingStop);
   m_asyncLoggingActive = false;
   if (m_runtimeReadFailureActive &&
@@ -356,6 +378,9 @@ void AS5048BAngleSensor::onLoggingStop() {
 }
 
 void AS5048BAngleSensor::onLoggingFinalized() {
+#if BODAQS_PRODUCTION_RECORDING
+  m_countStream.finalizeSession();m_recordingOwned=false;
+#endif
   if (!m_deferredRecoveryPending) return;
 
   m_deferredRecoveryPending = false;
@@ -720,7 +745,8 @@ int32_t AS5048BAngleSensor::calibrationCountsFromRaw_(int raw) const {
     return m_calLastUnwrapped;
   }
 
-  m_calLastUnwrapped += signedDeltaCounts_(raw, normalizeCount_(m_calLastUnwrapped));
+  const int64_t next=int64_t(m_calLastUnwrapped)+signedDeltaCounts_(raw,normalizeCount_(m_calLastUnwrapped));
+  m_calLastUnwrapped=next>INT32_MAX?INT32_MAX:next<INT32_MIN?INT32_MIN:static_cast<int32_t>(next);
   return m_calLastUnwrapped;
 }
 
@@ -795,9 +821,34 @@ bool AS5048BAngleSensor::acquireAsyncSample_() const {
   snapshot.diagnosticReadFailures = m_diagnosticReadFailures;
   snapshot.seq = ++m_asyncNextSeq;
   snapshot.acquiredUs = (uint64_t)esp_timer_get_time();
+#if BODAQS_PRODUCTION_RECORDING
+  const bool recovered=snapshot.readOk && m_runtimeReadFailureActive;
+  if(recovered) {
+    OutputSample verified;
+    if(!probe_() || !readDiagnostics_(verified) || !(verified.diagnostic&1) || (verified.diagnostic&14)) {
+      snapshot.readOk=false;snapshot.reused=true;
+    } else {snapshot.haveDiagnostics=true;snapshot.diagnostic=verified.diagnostic;snapshot.agc=verified.agc;snapshot.magnitude=verified.magnitude;}
+  }
+#endif
   updateReadTransition_(snapshot.readOk);
 
+#if BODAQS_PRODUCTION_RECORDING
+  if(snapshot.readOk) snapshot.calibrationCounts=calibrationCountsFromRaw_(snapshot.raw);
+  snapshot.calibrationEpoch=m_calibrationEpoch;
+#endif
   publishAsyncSnapshot_(snapshot);
+#if BODAQS_PRODUCTION_RECORDING
+  RotaryCountStream::Observation record;
+  record.hostUs=snapshot.acquiredUs;
+  record.sequence=snapshot.seq-2u;record.tickUs=static_cast<uint32_t>(snapshot.acquiredUs);
+  record.raw=snapshot.raw;record.deviceStatus=snapshot.diagnostic;
+  record.agc=snapshot.agc;record.magnitude=snapshot.magnitude;
+  record.validity=(snapshot.readOk?1:0)|(snapshot.haveDiagnostics?4:0)|(snapshot.reused?8:0);
+  record.readFailures=snapshot.rawReadFailures;record.diagnosticFailures=snapshot.diagnosticReadFailures;
+  if(!snapshot.readOk) record.status|=32|BdqV2Format::TimingDegraded;
+  else if(recovered) record.status|=BdqV2Format::DiscontinuityBefore|BdqV2Format::SourceRecoveryBefore;
+  (void)m_countStream.observe(record);
+#endif
   return snapshot.readOk;
 }
 
@@ -847,7 +898,11 @@ void AS5048BAngleSensor::getColumnName(uint8_t idx, char* out, size_t cap) const
 void AS5048BAngleSensor::sampleValues(float* out, uint8_t max) {
   if (!out || max == 0 || m_muted) return;
 
+#if BODAQS_PRODUCTION_RECORDING
+  {
+#else
   if (m_asyncLoggingActive) {
+#endif
     sampleValuesFromAsync_(out, max);
     return;
   }
@@ -893,10 +948,17 @@ void AS5048BAngleSensor::sampleValuesFromAsync_(float* out, uint8_t max) {
     ? (uint32_t)(nowUs - snapshot.acquiredUs)
     : 0;
   const bool fresh = have && snapshot.seq != m_asyncLastLoggedSeq;
+#if !BODAQS_PRODUCTION_RECORDING
   if (have) m_asyncLastLoggedSeq = snapshot.seq;
   I2CBusScheduler::recordRowUse(this, ageUs, fresh, have);
+#else
+  (void)ageUs;(void)fresh;
+#endif
 
   const int raw = have ? int(snapshot.raw) : 0;
+#if BODAQS_PRODUCTION_RECORDING
+  if(!have || !snapshot.have || !snapshot.readOk || snapshot.reused || nowUs<snapshot.acquiredUs || nowUs-snapshot.acquiredUs>std::max<uint64_t>(100000u,3000000u/asyncTargetRateHz())) { for(uint8_t i=0;i<max;++i) out[i]=NAN;return; }
+#endif
   float primary = NAN;
   if (have) {
     const float deg = degreesFromRaw_(raw);
@@ -1092,6 +1154,9 @@ bool AS5048BAngleSensor::describeRuntimeDiagnostics(SensorRuntimeDiagnostics& ou
     (out.rawReadFailures > 0 || !m_lastReadOk)
       ? m_lastRawRuntimeFailure
       : SensorRuntimeFailure{};
+#if BODAQS_PRODUCTION_RECORDING
+  fillRotaryDiagnostics_(m_countStream,asyncTargetRateHz(),out);
+#endif
   return true;
 }
 
@@ -1105,7 +1170,9 @@ void AS5048BAngleSensor::setOutputConfig(const OutputConfig& cfg) {
 }
 
 bool AS5048BAngleSensor::beginCalibration(CalMode mode) {
-  if (mode != CalMode::ZERO) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
+  if (mode != CalMode::ZERO || m_calibrationEpoch==UINT32_MAX) return false;
+  ++m_calibrationEpoch;
   cal_ = CalState{};
   cal_.mode = mode;
   cal_.phase = CalPhase::ACTIVE;
@@ -1116,7 +1183,8 @@ bool AS5048BAngleSensor::beginCalibration(CalMode mode) {
 }
 
 bool AS5048BAngleSensor::updateCalibration(int32_t latestCounts) {
-  if (cal_.phase != CalPhase::ACTIVE || cal_.mode != CalMode::ZERO) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
+  if (cal_.phase != CalPhase::ACTIVE || cal_.mode != CalMode::ZERO || latestCounts==INT32_MIN || latestCounts==INT32_MAX) return false;
   ++cal_.samples;
   if (cal_.samples == 1) {
     cal_.first_counts = latestCounts;
@@ -1127,56 +1195,75 @@ bool AS5048BAngleSensor::updateCalibration(int32_t latestCounts) {
 }
 
 bool AS5048BAngleSensor::finishCalibration(bool persist) {
-  if (cal_.phase != CalPhase::ACTIVE) return false;
-
-  if (cal_.mode == CalMode::ZERO) {
-    const bool haveZero = (cal_.first_counts != INT32_MAX);
-    const bool haveDirection = (cal_.second_counts != INT32_MIN);
-    const int32_t zero = haveZero ? cal_.first_counts : currentRawCounts();
-    m_zeroCount = normalizeCount_(zero);
-
-    if (haveDirection) {
-      const int32_t delta = cal_.second_counts - zero;
-      const int32_t absDelta = (delta < 0) ? -delta : delta;
-      if (absDelta < kDirectionMinDeltaCounts) {
-        cal_.phase = CalPhase::COMPLETE;
-        cal_.mode = CalMode::NONE;
-        return false;
-      }
-      m_directionSign = (delta < 0) ? -1 : 1;
-    }
-
-    if (persist) {
-      ConfigManager::saveSensorParamByName(name(), "zero_count", String(m_zeroCount));
-      ConfigManager::saveSensorParamByName(name(), "direction", String(directionName_(m_directionSign)));
-    }
-  } else {
-    cal_.phase = CalPhase::COMPLETE;
-    cal_.mode = CalMode::NONE;
-    return false;
+  if(!ConfigManager::calibrationOperationMutable(name()))return false;
+  if(!persist) {cal_=CalState{};return true;}
+  if(cal_.phase!=CalPhase::ACTIVE || cal_.mode!=CalMode::ZERO)return false;
+  const int32_t zero=cal_.first_counts!=INT32_MAX?cal_.first_counts:currentRawCounts();
+  if(zero==INT32_MIN || zero==INT32_MAX) return false;
+  const int32_t nextZero=normalizeCount_(zero);
+  int8_t nextDirection=m_directionSign;
+  if(cal_.second_counts!=INT32_MIN) {
+    const int64_t delta=int64_t(cal_.second_counts)-zero;
+    const int64_t magnitude=delta<0?-delta:delta;
+    if(magnitude<kDirectionMinDeltaCounts) return false;
+    nextDirection=delta<0?-1:1;
   }
-
-  cal_.phase = CalPhase::COMPLETE;
-  cal_.mode = CalMode::NONE;
+  if(persist) {
+    const char* keys[]={"zero_count","direction"};
+    const String values[]={String(nextZero),String(directionName_(nextDirection))};
+    if(!ConfigManager::saveSensorParamsByName(name(),keys,values,2)) return false;
+  }
+  // Failed persistence leaves the previous anchors and active calibration intact.
+  m_zeroCount=nextZero;m_directionSign=nextDirection;
+  cal_.phase=CalPhase::COMPLETE;cal_.mode=CalMode::NONE;
   return true;
 }
 
 int32_t AS5048BAngleSensor::currentRawCounts() const {
+  const auto index=ConfigManager::findSensorByName(name());
+  if(index>=0 && CalibrationActivity::owns(index)) {
+    const int raw=readRawAngleOnce_();if(!m_lastReadOk || m_lastReadReused)return INT32_MIN;
+    return cal_.phase==CalPhase::ACTIVE && cal_.mode==CalMode::ZERO?calibrationCountsFromRaw_(raw):raw;
+  }
+#if BODAQS_PRODUCTION_RECORDING
+  AsyncSnapshot snapshot;
+  if(!copyAsyncSnapshot_(snapshot) || !snapshot.have || !snapshot.readOk || snapshot.reused) return INT32_MIN;
+  const uint64_t now=static_cast<uint64_t>(esp_timer_get_time());
+  if(now<snapshot.acquiredUs || now-snapshot.acquiredUs>std::max<uint64_t>(100000u,3000000u/asyncTargetRateHz())) return INT32_MIN;
+  if(cal_.phase==CalPhase::ACTIVE && cal_.mode==CalMode::ZERO) {
+    if(snapshot.calibrationEpoch!=m_calibrationEpoch) return INT32_MIN;
+    return snapshot.calibrationCounts;
+  }
+  return snapshot.raw;
+#else
   const int raw = readRawAngleOnce_();
   if (cal_.phase == CalPhase::ACTIVE && cal_.mode == CalMode::ZERO) {
     return calibrationCountsFromRaw_(raw);
   }
   return raw;
+#endif
 }
 
 bool AS5048BAngleSensor::readPreviewValue(OutputMode mode, float& value, char* unit, size_t unitCap) {
+#if BODAQS_PRODUCTION_RECORDING
+  if(mode==OutputMode::RAW) {
+    const auto counts=currentRawCounts();if(counts==INT32_MIN) return false;
+    value=static_cast<float>(counts);copyField_(unit,unitCap,"counts");return true;
+  }
+#else
   if (mode == OutputMode::RAW) return Sensor::readPreviewValue(mode, value, unit, unitCap);
+#endif
   if (mode != OutputMode::LINEAR || m_mode != OutputMode::LINEAR || m_muted) return false;
 
   float primary = 0.0f;
   int raw = 0;
+#if BODAQS_PRODUCTION_RECORDING
+  sampleValuesFromAsync_(&primary,1);
+#else
   sample(primary, raw);
+#endif
   (void)raw;
+  if(!isfinite(primary)) return false;
   value = primary;
   copyField_(unit, unitCap, m_outputUnitsLabel[0] ? m_outputUnitsLabel : "deg");
   return true;
@@ -1227,11 +1314,13 @@ const ParamDef* AS5048BAngleSensor::paramDefs(size_t& count) {
   return defs;
 }
 
-Sensor* AS5048BAngleSensor::create(const char* instanceName, const ParamPack& params, bool mutedDefault) {
+Sensor* AS5048BAngleSensor::create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure) {
+  if (failure) *failure = SensorCreationFailure::None;
   Params p;
   loadParamsFromPack_(p, instanceName, params);
 
-  auto* obj = new AS5048BAngleSensor(p);
+  auto* obj = new(std::nothrow) AS5048BAngleSensor(p);
+  if (!obj) { if (failure) *failure = SensorCreationFailure::Allocation; return nullptr; }
   obj->setMuted(mutedDefault);
   return obj;
 }
@@ -1245,3 +1334,72 @@ static bool _reg_as5048b_angle_i2c =
     &AS5048BAngleSensor::create,
     CAL_ZERO
   );
+
+size_t AS5048BAngleSensor::pendingLoggingRows() const {
+  return m_muted?0:m_countStream.pendingRecords();
+}
+bool AS5048BAngleSensor::describeBdqV2Stream(uint16_t id,BdqV2StreamDescriptor& out) {
+#if BODAQS_PRODUCTION_RECORDING
+  return !m_muted && describeRotaryCountStream_(m_countStream,id,name(),asyncTargetRateHz(),m_countProvenance,out);
+#else
+  (void)id;(void)out;return false;
+#endif
+}
+
+bool AS5048BAngleSensor::validateLoggingStart(const LoggerConfig&,uint16_t,char* error,size_t capacity) const {
+#if BODAQS_PRODUCTION_RECORDING
+  if(!m_runtimeDiagnostics.initialProbeOk || !m_lastReadOk) {
+    if(error && capacity) snprintf(error,capacity,"rotary sensor is not ready");
+    return false;
+  }
+#else
+  (void)error;(void)capacity;
+#endif
+  return true;
+}
+bool AS5048BAngleSensor::startLoggingSession(char* error,size_t capacity) {
+#if BODAQS_PRODUCTION_RECORDING
+  if(m_recordingOwned || m_countStream.pendingRecords()) {
+    if(error && capacity) snprintf(error,capacity,"rotary recording still owned");
+    return false;
+  }
+  const int size=snprintf(m_countProvenance,sizeof m_countProvenance,
+    "\"sensor_family\":\"as5048b\",\"counts_per_turn\":16384,"
+    "\"zero_count\":%ld,\"direction_sign\":%d,\"zero_provenance\":\"configured_not_physical_proof\","
+    "\"sequence_basis\":\"scheduled_acquisition_slots\","
+    "\"auxiliary_validity\":{\"raw_current\":1,\"angle_current\":2,\"diagnostics_available\":4,\"raw_reused\":8}",
+    long(m_zeroCount),int(m_directionSign));
+  if(size<0 || size_t(size)>=sizeof m_countProvenance) {
+    if(error && capacity) snprintf(error,capacity,"rotary provenance overflow");
+    return false;
+  }
+#else
+  (void)error;(void)capacity;
+#endif
+  onLoggingStart();
+#if BODAQS_PRODUCTION_RECORDING
+  // The preparation read is preview-only. Reserve and reset the native queue
+  // before scheduler activation, without claiming a preparation-time sample.
+  if(!m_countStream.begin()) {
+    onLoggingStop();m_recordingOwned=false;
+    if(error && capacity) snprintf(error,capacity,"rotary queue reservation failed");
+    return false;
+  }
+#endif
+  return true;
+}
+void AS5048BAngleSensor::loop() {
+#if BODAQS_PRODUCTION_RECORDING
+  const uint32_t now=millis();
+  if(m_muted || m_recordingOwned || int32_t(now-m_nextIdleReadMs)<0) return;
+  m_nextIdleReadMs=now+20; (void)acquireAsyncSample_();
+#endif
+}
+void AS5048BAngleSensor::asyncMissedServiceSlots(uint64_t skipped) {
+#if BODAQS_PRODUCTION_RECORDING
+  m_asyncNextSeq+=static_cast<uint32_t>(skipped);
+  if(skipped) m_countStream.markGap();
+#else
+  (void)skipped;
+#endif
+}

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BODAQS logger</title>
+  <link rel="stylesheet" href="app.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header><h1 id="name" class="titlebar">BODAQS data logger</h1><p id="network" class="netbar">Connecting to logger…</p></header>
+  <nav class="topnav" aria-label="Main"><a href="#files">Files</a><a href="#settings">General</a><a href="#profiles">Profiles</a><a href="#sensors">Sensors</a><a href="/recovery">Web UI assets</a></nav>
+  <div id="connection" class="notice" role="status" hidden></div>
+  <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
+  <main id="page"><p>Loading…</p></main>
+  <noscript><p>The normal logger interface requires JavaScript. <a href="/recovery">Web UI assets</a>.</p></noscript>
+</body>
+</html>

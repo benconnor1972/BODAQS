@@ -8,6 +8,8 @@ import re
 _TRIGGER_TIME_RE = re.compile(r"^[A-Za-z0-9_]+_time_s$")
 _TRIGGER_IDX_RE  = re.compile(r"^[A-Za-z0-9_]+_idx$")
 
+NATIVE_SESSION_LAYOUT = "native_multistream_v1"
+
 _CANON_TIME = {"start_time_s", "end_time_s", "trigger_time_s"}
 _CANON_IDX  = {"start_idx", "end_idx", "trigger_idx"}
 
@@ -27,6 +29,10 @@ class ChannelInfo(TypedDict, total=False):
     source_columns: List[str]
 
 class SessionMeta(TypedDict, total=False):
+    data_layout: str
+    measurement_status: str
+    recording_bounds: Dict[str, Any]
+    source_coverage: Dict[str, Any]
     channels: List[str]
     channel_info: Dict[str, ChannelInfo]
     sample_rate_hz: float
@@ -126,6 +132,35 @@ def _validate_stream_meta_entry(
             require_two_samples=(kind == "uniform"),
         )
 
+def _validate_native_session(session: Dict[str, Any]) -> None:
+    frames = session.get("stream_dfs")
+    metadata = session["meta"]
+    if not isinstance(frames, dict) or not frames:
+        raise ValueError("native session requires retained stream dataframes")
+    bounds = metadata.get("recording_bounds")
+    if not isinstance(bounds, dict) or bounds.get("clock_id") != "logger_monotonic":
+        raise ValueError("native session requires explicit logger recording bounds")
+    start, stop = bounds.get("start_host_us"), bounds.get("stop_host_us")
+    if start is not None and (not isinstance(start, int) or start < 0):
+        raise ValueError("native session has an invalid acquisition START")
+    if stop is not None and (start is None or not isinstance(stop, int) or stop < start):
+        raise ValueError("native session has an invalid acquisition STOP")
+    for name, frame in frames.items():
+        if not isinstance(name, str) or not isinstance(frame, pd.DataFrame):
+            raise ValueError("native session stream entries must be named dataframes")
+        # Missing/partial logger timing is retained raw evidence. Each finite
+        # continuity/clock interval must be internally ordered; clock epochs
+        # are never stitched together to manufacture a monotonic time axis.
+        if "time_s" in frame:
+            group_columns = [key for key in ("clock_epoch", "continuity_segment") if key in frame]
+            groups = frame.groupby(group_columns, dropna=False) if group_columns else [(None, frame)]
+            for _, group in groups:
+                time = pd.to_numeric(group["time_s"], errors="coerce").to_numpy(dtype=float)
+                time = time[np.isfinite(time)]
+                if np.any(np.diff(time) < 0):
+                    raise ValueError(f"native session stream {name!r} time reverses within a continuity interval")
+
+
 def validate_session(session: Dict[str, Any], *, require_df: bool = True) -> None:
     """Lightweight validation for the Session contract (v0).
 
@@ -137,6 +172,10 @@ def validate_session(session: Dict[str, Any], *, require_df: bool = True) -> Non
     for k in ("session_id", "source", "meta", "qc"):
         if k not in session:
             raise ValueError(f"session missing required key: {k}")
+
+    if (session.get("meta") or {}).get("data_layout") == NATIVE_SESSION_LAYOUT:
+        _validate_native_session(session)
+        return
 
     if require_df:
         if "df" not in session or not isinstance(session["df"], pd.DataFrame):

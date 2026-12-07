@@ -41,6 +41,7 @@ public:
   explicit BMI270ImuSensor(const Params& params);
 
   void begin() override;
+  bool shutdown() override;
   bool describeI2CStartup(I2CStartupStatus& out) const override;
   bool retryI2CStartup(bool allowBusRecovery) override;
   bool muted() const override { return muted_; }
@@ -64,6 +65,11 @@ public:
       uint16_t effectiveRateHz,
       char* error,
       size_t errorCapacity) override;
+  bool observeLoggingReadiness(
+      const LoggerConfig& config,
+      uint16_t effectiveRateHz,
+      char* error,
+      size_t errorCapacity) const override;
   bool validateLoggingStart(
       const LoggerConfig& config,
       uint16_t effectiveRateHz,
@@ -76,6 +82,7 @@ public:
       uint16_t streamId,
       BdqV2StreamDescriptor& out) override;
   bool usesBdqV2NativeStream() const override { return true; }
+  bool recordingSourceFailed() const override {return acquisition_.terminalFault();}
   bool supportsImuOrientationCalibration() const override { return true; }
   bool captureImuOrientation(
       ImuInstallationPlane plane,
@@ -90,11 +97,17 @@ public:
 
   static bool validateSpec(const SensorSpec& spec, char* error, size_t errorCapacity);
   static const ParamDef* paramDefs(size_t& count);
-  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault);
+  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure = nullptr);
 
 private:
   static bool loadParams_(Params& out, const char* instanceName, const ParamPack& params);
   bool initializationHealthy_() const;
+  bool resolveLoggingConfiguration_(
+      const LoggerConfig& config,
+      uint16_t effectiveRateHz,
+      uint16_t& resolvedOutputRate,
+      char* error,
+      size_t errorCapacity) const;
   bool ensureInitialized_(char* error, size_t errorCapacity, bool allowBusRecovery = true);
   bool popBdqV2Record_(uint8_t* destination, size_t capacity);
   static size_t pendingBdqV2Records_(const void* context);

@@ -1,0 +1,29 @@
+{
+  "errors": [],
+  "recording_bounds": {
+    "start_us": 8589934692,
+    "stop_us": 8589934892
+  },
+  "streams": {
+    "front": {
+      "records": [
+        {
+          "raw_count": 100,
+          "native_tick": 150
+        },
+        {
+          "raw_count": 101,
+          "native_tick": 250
+        }
+      ]
+    },
+    "rear": {
+      "records": [
+        {
+          "raw_count": 200,
+          "native_tick": 175
+        }
+      ]
+    }
+  }
+}

@@ -4559,3 +4559,25 @@ def test_import_manager_workbench_toggle_visually_reflects_running_state():
     assert window.workbench_toggle_button.options["style"] == "ManagerToggleActive.TButton"
     assert window.workbench_toggle_button.options["state"] == "normal"
     assert window.library_service_state_var.value == "BODAQS Workbench available at http://127.0.0.1:8765/"
+
+
+def test_manager_logs_transfer_validation_and_processing_separately():
+    window = object.__new__(import_agent_setup_module.ImportAgentManagerWindow)
+    base = {"source_id": "wifi", "remote_session_id": "run"}
+    transfer = window._format_import_progress_log({
+        **base, "event": "remote_session_transfer_completed",
+        "timings": {"transfer_s": 10, "transferred_bytes": 8_000_000, "bytes_per_second": 800_000},
+    }, origin="manual")
+    assert "8.00 MB" in transfer and "10.0s" in transfer and "0.80 MB/s" in transfer
+    downloaded = window._format_import_progress_log({
+        **base, "event": "remote_session_downloaded",
+        "timings": {"transfer_s": 10, "validation_s": 3, "elapsed_s": 13.5},
+    }, origin="manual")
+    assert "Transfer 10.0s" in downloaded and "validation/hash 3.0s" in downloaded
+    assert "acquisition elapsed 13.5s" in downloaded
+    processed = window._format_import_progress_log({
+        **base, "event": "archive_imported", "archive_name": "run.bdq",
+        "processing_elapsed_s": 27, "timings": {"total_s": 20},
+    }, origin="manual")
+    assert "27.0s (processing)" in processed
+    assert window._source_status_from_progress({"event": "remote_session_validation_started"}) == "validating downloaded file..."

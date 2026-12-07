@@ -1,0 +1,20 @@
+{
+  "variant": "profile",
+  "errors": [],
+  "recording_bounds": {
+    "start_us": 8589934692,
+    "stop_us": 8589934892
+  },
+  "streams": {
+    "system": {
+      "records": [
+        {
+          "event_kind": 1
+        },
+        {
+          "event_kind": 2
+        }
+      ]
+    }
+  }
+}

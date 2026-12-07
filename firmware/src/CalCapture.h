@@ -5,7 +5,7 @@ class Sensor;        // fwd
 #include "Calibration.h"  // for CalMode in case you want to extend later
 
 // Average RAW counts over a small time window.
-// Returns the average (int32), or 0 if sensor can't provide raw counts.
+// Returns the average, or INT32_MIN when fresh valid counts are unavailable.
 int32_t sampleAverageCounts(Sensor* s, uint16_t windowMs = 100, uint16_t minSamples = 5);
 
 // Two-point RANGE helper: capture start & finish snapshots (with averaging).

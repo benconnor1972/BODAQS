@@ -11,13 +11,21 @@ import re
 import time
 
 from .io_logger import load_logger_csv_with_log_metadata, parse_run_stats_footer
+from .analog_counts import reconstruct_recorded_analog
+from .can_imu import decode_can_imu_streams
+from .string_pot_counts import reconstruct_string_pots
+from .rotary_counts import reconstruct_rotary_counts
+from .recording_membership import recording_membership
+from .gps_native import reconstruct_gps
 from .io_bdq import (
     bdq_primary_dataframe_from_streams,
+    bdq_measurement_stream_keys,
     bdq_to_dataframe,
     bdq_to_log_metadata,
     bdq_to_stream_dataframes,
     is_bdq_path,
     read_bdq,
+    recording_session_bounds,
 )
 from .io_fit import (
     FIT_DEFAULT_FIELDS,
@@ -35,7 +43,7 @@ from .schema import load_event_schema, parse_event_schema
 from .detect import detect_events_from_schema
 from .metrics import extract_metrics_df, compute_metrics_from_segments
 from .model import validate_metrics_df
-from .model import validate_session
+from .model import validate_session, NATIVE_SESSION_LAYOUT
 from .timebase import register_stream_metadata, register_stream_timebase, estimate_uniform_timebase
 from .resample import resample_to_time_grid
 from .signal_standardize import (
@@ -597,6 +605,26 @@ def _apply_log_metadata(
             if isinstance(warning, str) and warning.strip():
                 _append_qc_warning(session, warning)
 
+    logger_qc = log_metadata.get("qc")
+    if isinstance(logger_qc, Mapping):
+        logger_warnings = logger_qc.get("warnings")
+        if isinstance(logger_warnings, list):
+            qc["logger_warnings"] = copy.deepcopy(logger_warnings)
+            for warning in logger_warnings:
+                if not isinstance(warning, Mapping):
+                    continue
+                code = _optional_nonempty_str(warning.get("code"))
+                if code is None:
+                    continue
+                sensor_index = warning.get("sensor_index")
+                impact = _optional_nonempty_str(warning.get("impact"))
+                detail = f"logger_sensor_warning:{code}"
+                if sensor_index is not None:
+                    detail += f":sensor_index={sensor_index}"
+                if impact is not None:
+                    detail += f":impact={impact}"
+                _append_qc_warning(session, detail)
+
     contract = log_metadata.get("contract")
     if isinstance(contract, dict):
         name = contract.get("name")
@@ -918,14 +946,18 @@ def load_bdq_session(
     bdq_path: str | Path,
     *,
     timezone: Optional[str] = None,
+    allow_legacy_can_alignment: bool = False,
 ) -> Dict[str, Any]:
     """Load a self-contained BDQ compact binary log into a v0 Session dict."""
     p = Path(bdq_path)
     info = read_bdq(p)
     native_frames: Dict[str, pd.DataFrame] = {}
+    profile_contract = info.stream_catalog.get("schema_format") == "bdq.stream_catalog.v2"
     if info.header.format_major == 2:
-        native_frames = bdq_to_stream_dataframes(p)
-        df_raw = bdq_primary_dataframe_from_streams(info, native_frames)
+        native_frames = bdq_to_stream_dataframes(
+            p, trim_imu_to_primary_interval=True
+        )
+        df_raw = pd.DataFrame() if profile_contract else bdq_primary_dataframe_from_streams(info, native_frames)
     else:
         df_raw = bdq_to_dataframe(p)
     log_metadata = bdq_to_log_metadata(info)
@@ -954,17 +986,77 @@ def load_bdq_session(
         for error in info.detected_errors:
             _append_qc_warning(session, f"bdq_parser_warning:{error}")
     if info.header.format_major == 2:
-        native_frames.pop("primary", None)
+        can_frames, can_metadata, can_warnings = decode_can_imu_streams(p, info.stream_catalog, allow_legacy_alignment=allow_legacy_can_alignment)
+        native_frames.update(can_frames)
+        string_frames, string_metadata, string_warnings = reconstruct_string_pots(info.metadata, info.stream_catalog, native_frames)
+        native_frames.update(string_frames)
+        rotary_frames, rotary_metadata, rotary_warnings = reconstruct_rotary_counts(info.stream_catalog, native_frames)
+        native_frames.update(rotary_frames)
+        gps_frames, gps_metadata, gps_warnings = reconstruct_gps(info.stream_catalog, native_frames)
+        native_frames.update(gps_frames)
+        analog = reconstruct_recorded_analog(info.metadata, info.stream_catalog, native_frames)
+        native_frames.update(analog.streams)
+        if analog.frame is not None:
+            native_frames["analog_engineering"] = analog.frame
+        if not profile_contract:
+            native_frames.pop("primary", None)
         session["stream_dfs"] = native_frames
+        if profile_contract:
+            native_meta = session.setdefault("meta", {})
+            native_meta["data_layout"] = NATIVE_SESSION_LAYOUT
+            native_meta["recording_bounds"] = recording_session_bounds(p, info=info)
+            native_meta["source_coverage"] = {key: copy.deepcopy(frame.attrs.get("bdq_source_coverage", {})) for key, frame in native_frames.items()}
+            measurement_keys = bdq_measurement_stream_keys(info.stream_catalog)
+            populated = [native_frames[key] for key in measurement_keys if key in native_frames and not native_frames[key].empty]
+            native_meta["measurement_status"] = "none" if not populated else "available" if any("time_s" in frame and frame["time_s"].notna().any() for frame in populated) else "untimed"
+            native_meta["measurement_streams"] = measurement_keys
         secondary = log_metadata.get("secondary_streams")
         if isinstance(secondary, Mapping):
             session.setdefault("meta", {})["secondary_streams"] = copy.deepcopy(dict(secondary))
             session_secondary = session["meta"]["secondary_streams"]
             for stream_name, frame in native_frames.items():
                 alignment = frame.attrs.get("bdq_clock_alignment")
+                interval_trim = frame.attrs.get("bdq_primary_interval_trim")
                 stream_metadata = session_secondary.get(stream_name)
                 if isinstance(alignment, Mapping) and isinstance(stream_metadata, dict):
                     stream_metadata["clock_alignment"] = copy.deepcopy(dict(alignment))
+                if isinstance(interval_trim, Mapping) and isinstance(stream_metadata, dict):
+                    stream_metadata["primary_interval_trim"] = copy.deepcopy(
+                        dict(interval_trim)
+                    )
+        session.setdefault("meta", {}).setdefault("secondary_streams", {}).update(can_metadata)
+        secondary_metadata = session["meta"]["secondary_streams"]
+        for stream_key, details in string_metadata.items():
+            secondary_metadata.setdefault(stream_key, {}).update(details)
+        secondary_metadata.update(rotary_metadata)
+        secondary_metadata.update(gps_metadata)
+        for engineering in gps_metadata.values():
+            raw_metadata = secondary_metadata.get(engineering.get("source_stream"), {})
+            for signal in raw_metadata.get("signals", {}).values():
+                signal["semantic_selection_excluded"] = True
+                signal["processing_role"] = "raw_evidence"
+        for warning in can_warnings + string_warnings + rotary_warnings + gps_warnings:
+            _append_qc_warning(session, warning)
+        for key, channels in analog.stream_channels.items():
+            secondary_metadata[key] = {"derived": True, "source_stream": channels[0]["source_stream"],
+                "calibration_source": "embedded_recording_configuration", "channels": copy.deepcopy(channels),
+                "signals": {channel["field"]: {"quantity": "displacement", "unit": channel["unit"], "sensor": channel["sensor"]} for channel in channels}}
+        if analog.frame is not None:
+            session.setdefault("meta", {}).setdefault("secondary_streams", {})["analog_engineering"] = {
+                "derived": True, "source_stream": "primary",
+                "calibration_source": "embedded_recording_configuration",
+                "channels": copy.deepcopy(analog.channels),
+            }
+        snapshot = info.metadata.get("recording_configuration")
+        if isinstance(snapshot, Mapping):
+            session.setdefault("meta", {})["recording_configuration"] = copy.deepcopy(dict(snapshot))
+        membership, membership_warnings = recording_membership(info.metadata, info.final_summary)
+        if membership:
+            session.setdefault("meta", {})["recording_membership"] = membership
+        for warning in membership_warnings:
+            _append_qc_warning(session, warning)
+        for warning in analog.warnings:
+            _append_qc_warning(session, warning)
         session.setdefault("meta", {})["bdq_events"] = [dict(event) for event in info.events]
         timing_observations: Dict[str, Any] = {}
         catalog_streams = info.stream_catalog.get("streams")
@@ -992,7 +1084,10 @@ def load_bdq_session(
         session.setdefault("meta", {})["bdq_timing_observations"] = timing_observations
         parse["bdq_stream_count"] = info.stream_count
         parse["bdq_event_count"] = len(info.events)
-        return session
+        if profile_contract:
+            from .native_streams import register_native_signals
+            return refresh_gps_source_metadata(register_native_signals(build_imu_streams(session, strict=False)))
+        return build_imu_streams(session, strict=False)
     return build_imu_streams(session, strict=False)
 
 
@@ -1617,6 +1712,14 @@ def _session_absolute_bounds(session: Dict[str, Any]) -> Optional[tuple[pd.Times
     if not isinstance(anchor, str) or not anchor.strip():
         return None
 
+    if meta.get("data_layout") == NATIVE_SESSION_LAYOUT:
+        from .native_streams import coverage_window
+        anchor = meta.get("recording_start_datetime")
+        bounds = coverage_window(session)
+        if not anchor or bounds is None:
+            return None
+        start = pd.Timestamp(anchor)
+        return start, start + pd.to_timedelta(bounds[1], unit="s")
     df = session.get("df")
     if not isinstance(df, pd.DataFrame):
         return None
@@ -2053,7 +2156,7 @@ def _enrich_session_with_fit_impl(
     if bool(cfg.get("persist_raw_stream", True)):
         attach_fit_stream(session, fit_df=fit_df, fit_meta=fit_meta, stream_name=stream_name)
 
-    if bool(cfg.get("resample_to_primary", True)):
+    if bool(cfg.get("resample_to_primary", True)) and session.get("meta", {}).get("data_layout") != NATIVE_SESSION_LAYOUT:
         _resample_fit_columns_onto_primary(
             session,
             fit_df=fit_df,
@@ -2627,6 +2730,12 @@ def _preprocess_loaded_session(session: Dict[str, Any],
                                strict: bool = True) -> Dict[str, Any]:
     
     """Apply preprocessing to an already-loaded session."""
+    if session.get("meta", {}).get("data_layout") == NATIVE_SESSION_LAYOUT:
+        from .native_processing import preprocess_native_sources
+        options = dict(locals())
+        options.pop("session")
+        options.pop("preprocess_native_sources")
+        return preprocess_native_sources(session, _preprocess_loaded_session, **options)
     if preprocess_config is not None:
         cfg = _validated_preprocess_config_copy(preprocess_config)
         sample_rate_hz = sample_rate_hz if sample_rate_hz is not None else cfg.get("sample_rate_hz")
@@ -3291,6 +3400,16 @@ def preprocess_resolved(
         resolved_bike_profile = parse_bike_profile(bike_profile)
 
     session_obj = dict(session)
+    if session_obj.get("meta", {}).get("data_layout") == NATIVE_SESSION_LAYOUT:
+        session_obj["meta"]=copy.deepcopy(session_obj["meta"])
+        session_obj["qc"]=copy.deepcopy(session_obj.get("qc", {}))
+        session_obj["stream_dfs"]=dict(session_obj.get("stream_dfs", {}))
+    if session_obj.get("meta", {}).get("data_layout") == NATIVE_SESSION_LAYOUT and session_obj["meta"].get("measurement_status") == "none":
+        validate_session(session_obj)
+        session_obj.setdefault("qc", {})["measurement_processing"] = {"status": "no_measurement_data"}
+        return {"session": session_obj, "schema": resolved_schema, "events": pd.DataFrame(), "segments": {}, "metrics": pd.DataFrame(),
+                "timings": {"schema": "bodaqs.preprocess_timing", "version": 1, "total_s": time.perf_counter() - timing_started,
+                            "stages_s": {"diagnostic_only": time.perf_counter() - timing_started}}}
     source = session_obj.get("source") if isinstance(session_obj.get("source"), dict) else {}
     csv_path = source.get("path") if isinstance(source, dict) else None
     logger.info("Using resolved session for preprocessing")
@@ -3340,6 +3459,17 @@ def preprocess_resolved(
     )
     core_preprocessing_s = time.perf_counter() - stage_started
     logger.info("Session pre-process complete")
+    if session_obj.get("meta", {}).get("data_layout") == NATIVE_SESSION_LAYOUT:
+        from .native_events import process_native_events
+        refresh_gps_source_metadata(session_obj, gps_source_policy=gps_source_policy)
+        session_obj = _apply_imu_attitude_preprocessing(session_obj, policy=imu_attitude_policy)
+        if isinstance(spatial_context, Mapping) and spatial_context.get("enabled"):
+            materialize_spatial_context(session_obj, spatial_context)
+        events, segments, metrics = process_native_events(session_obj, resolved_schema,
+            include_events=include_events, include_metrics=include_metrics, strict=strict)
+        return {"session": session_obj, "schema": resolved_schema, "events": events, "segments": segments, "metrics": metrics,
+            "timings": {"schema": "bodaqs.preprocess_timing", "version": 1, "total_s": time.perf_counter() - timing_started,
+                "stages_s": {"fit_enrichment": fit_enrichment_s, "core_preprocessing": core_preprocessing_s}}}
 
     t = session_obj["df"]["time_s"].to_numpy()
     logger.debug("time_s start/end: %s .. %s", t[0], t[-1])

@@ -1,7 +1,6 @@
 #include "HtmlUtil.h"
 #include "ConfigManager.h"
 #include "WiFiManager.h"
-#include "WebAssets.h"
 #include <WebServer.h>
 #include <WiFi.h>
 
@@ -37,13 +36,6 @@ namespace HtmlUtil {
     String s = F("<!DOCTYPE html><html><head><meta charset='utf-8'>");
     s += F("<meta name='viewport' content='width=device-width, initial-scale=1'>");
     s += "<title>" + title + "</title>";
-    s += F("<script src='/static/htmx.min.js?v=");
-    s += htmx_js_hash;
-    s += F("' defer></script>");
-    s += F("<link rel='stylesheet' href='/static/app.css?v=");
-    s += app_css_hash;
-    s += F("'>");
-
     s += F("</head><body>");
 
     String loggerName = ConfigManager::get().loggerName;

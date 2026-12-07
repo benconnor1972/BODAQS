@@ -1,0 +1,47 @@
+{
+  "variant": "original",
+  "errors": [],
+  "streams": {
+    "primary": {
+      "records": [
+        {
+          "sequence": 0,
+          "native_tick": 4294967280,
+          "status_flags": 0,
+          "u8": 255,
+          "i8": -128,
+          "u16": 65535,
+          "i16": -32768,
+          "u32": 4294967295,
+          "i32": -2147483648,
+          "f32": 1.5
+        }
+      ],
+      "observations": [
+        {
+          "native_tick": 4294967280,
+          "related_sequence": 0,
+          "host_min_us": 8589934576,
+          "host_max_us": 8589934580,
+          "kind": 1,
+          "flags": 2
+        }
+      ]
+    }
+  },
+  "events": [
+    {
+      "event_type": "unknown_example",
+      "payload": {
+        "value": 3
+      }
+    }
+  ],
+  "unknown_chunks": [
+    {
+      "type": 99,
+      "payload_hex": "6f7061717565"
+    }
+  ],
+  "recording_bounds": null
+}

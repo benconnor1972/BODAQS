@@ -876,9 +876,9 @@ While idle, the home screen displays a persistent two-line message:
 
 Conflict detection precedes restart checks. Muted sensors do not reserve input
 assignments or force a format upgrade; unique sensor names remain mandatory.
-The menu's runtime mute overrides remain effective even when the saved default
-is unchanged. A changed saved mute default that has not reached the live object
-can itself require restart. Muting affects firmware use, not a physical device's
+The menu saves the same persistent mute setting as the web UI. Mute-only edits
+apply without rebuilding unrelated sensors; a saved mute that fails to reach
+the live object blocks recording until repaired. Muting affects firmware use, not a physical device's
 I2C address: electrically conflicting devices still need hardware correction.
 
 A complete fresh press/release of physical Enter on the home screen acknowledges

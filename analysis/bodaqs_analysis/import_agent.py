@@ -1740,10 +1740,30 @@ class ImportSourceRunner:
                     archive_path=str(target_path),
                     **remote_progress,
                 )
+                acquisition_started = time.perf_counter()
+                download_timings: Dict[str, Any] = {}
+
+                def download_progress(metrics: Mapping[str, Any]) -> None:
+                    download_timings.update(metrics)
+                    phase = metrics.get("phase")
+                    event = {
+                        "transfer_completed": "remote_session_transfer_completed",
+                        "validation_started": "remote_session_validation_started",
+                    }.get(phase)
+                    if event:
+                        self._emit_progress(
+                            progress_callback, event, timings=dict(metrics), **remote_progress,
+                        )
+
                 if data_format == "bdq":
-                    downloaded_path = client.download_bdq_to_part(remote_session_id, target_path)
+                    downloaded_path = client.download_bdq_to_part(
+                        remote_session_id, target_path, progress_callback=download_progress,
+                    )
                 else:
-                    downloaded_path = client.download_archive_to_part(remote_session_id, target_path)
+                    downloaded_path = client.download_archive_to_part(
+                        remote_session_id, target_path, progress_callback=download_progress,
+                    )
+                validation_started = time.perf_counter()
                 try:
                     if data_format == "bdq":
                         self._validate_bdq_input(downloaded_path)
@@ -1781,6 +1801,11 @@ class ImportSourceRunner:
                     remote_already_acknowledged=bool(session.get("acknowledged", False)),
                 )
                 archive_sha256 = _sha256_file(downloaded_path)
+                download_timings["validation_s"] = download_timings.get("validation_s", 0.0) + (
+                    time.perf_counter() - validation_started
+                )
+                download_timings["elapsed_s"] = time.perf_counter() - acquisition_started
+                download_timings.pop("phase", None)
                 self._record_logger_wifi_downloaded(
                     acquisition=acquisition,
                     archive_sha256=archive_sha256,
@@ -1792,11 +1817,13 @@ class ImportSourceRunner:
                         "data_format": data_format,
                         "archive_path": str(downloaded_path),
                         "archive_sha256": archive_sha256,
+                        "timings": dict(download_timings),
                     }
                 )
                 self._emit_progress(
                     progress_callback,
                     "remote_session_downloaded",
+                    timings=dict(download_timings),
                     archive_path=str(downloaded_path),
                     archive_sha256=archive_sha256,
                     **remote_progress,
@@ -2171,6 +2198,7 @@ class ImportSourceRunner:
             ]
         ] = None,
     ) -> None:
+        processing_started = time.perf_counter()
         summary["seen"] += 1
         archive_progress = {
             "archive_name": inbox_path.name,
@@ -2312,6 +2340,8 @@ class ImportSourceRunner:
                 )
                 record = self.state.get(candidate.processing_key) or record
                 summary_record = record
+            processing_elapsed_s = time.perf_counter() - processing_started
+            summary_record["processing_elapsed_s"] = processing_elapsed_s
             summary["imported"].append(summary_record)
             self._emit_progress(
                 progress_callback,
@@ -2320,6 +2350,7 @@ class ImportSourceRunner:
                 session_id=record.get("session_id"),
                 session_key=record.get("session_key"),
                 timings=record.get("timings"),
+                processing_elapsed_s=processing_elapsed_s,
                 imported_count=len(summary["imported"]),
                 **archive_progress,
             )
@@ -2490,6 +2521,9 @@ class ImportSourceRunner:
                 acquisition, remote_progress = ready_queue.get(timeout=0.05)
             except Empty:
                 continue
+            # The producer publishes transfer/validation events before readiness.
+            # Flush events queued while get() was blocked before processing starts.
+            drain_progress()
 
             if max_archives is not None and processed_ready >= int(max_archives):
                 ready_queue.task_done()
@@ -2826,7 +2860,7 @@ class ImportSourceRunner:
                     run_id=run_id,
                     session_id=session_id,
                     description=session_description,
-                    contracts={"session": "v0.x", "events": "v0.x", "metrics": "v0.x"},
+                    contracts={"session": "native_multistream_v1" if session.get("meta", {}).get("data_layout") == "native_multistream_v1" else "v0.x", "events": "v0.x", "metrics": "v0.x"},
                     source=source_manifest,
                     summary=self._session_summary(session),
                 )
@@ -2967,6 +3001,9 @@ class ImportSourceRunner:
         return run_id
 
     def _session_summary(self, session: Mapping[str, Any]) -> Dict[str, Any]:
+        from .native_streams import is_native, native_summary
+        if is_native(session):
+            return native_summary(session)
         df = session.get("df")
         if not isinstance(df, pd.DataFrame) or df.empty or "time_s" not in df.columns:
             return {}

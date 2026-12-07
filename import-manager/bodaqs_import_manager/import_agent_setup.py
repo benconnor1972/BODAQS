@@ -2072,6 +2072,10 @@ class ImportAgentManagerWindow:
                 f"downloading remote {self._progress_int(progress, 'remote_session_index')}/"
                 f"{self._progress_int(progress, 'remote_session_count')}"
             )
+        if event == "remote_session_validation_started":
+            return "validating downloaded file..."
+        if event == "remote_session_transfer_completed":
+            return "download complete; validating..."
         if event == "remote_session_downloaded":
             return (
                 f"downloaded remote {self._progress_int(progress, 'remote_session_index')}/"
@@ -2143,8 +2147,23 @@ class ImportAgentManagerWindow:
                 f"{self._progress_int(progress, 'remote_session_index')}/"
                 f"{self._progress_int(progress, 'remote_session_count')}: {remote_session_id}"
             )
+        if event == "remote_session_transfer_completed":
+            timings = progress.get("timings") or {}
+            try:
+                seconds = float(timings["transfer_s"])
+                megabytes = int(timings["transferred_bytes"]) / 1_000_000
+                speed = timings.get("bytes_per_second")
+                rate = f", {float(speed) / 1_000_000:.2f} MB/s" if speed is not None else ""
+                return f"{label} source {source_id}: transferred {megabytes:.2f} MB for {remote_session_id} in {seconds:.1f}s{rate}; validating."
+            except (KeyError, TypeError, ValueError):
+                return f"{label} source {source_id}: transfer complete for {remote_session_id}; validating."
         if event == "remote_session_downloaded":
-            return f"{label} source {source_id}: downloaded remote session {remote_session_id}."
+            timings = progress.get("timings") or {}
+            try:
+                detail = f" Transfer {float(timings['transfer_s']):.1f}s; validation/hash {float(timings['validation_s']):.1f}s; acquisition elapsed {float(timings['elapsed_s']):.1f}s."
+            except (KeyError, TypeError, ValueError):
+                detail = ""
+            return f"{label} source {source_id}: downloaded remote session {remote_session_id}.{detail}"
         if event == "remote_session_failed":
             return f"{label} source {source_id}: remote session {remote_session_id} failed: {progress.get('error')}"
         if event == "remote_session_skipped":
@@ -2190,7 +2209,9 @@ class ImportAgentManagerWindow:
             suffix = f" -> {session_id}" if session_id else ""
             timing_suffix = ""
             timings = progress.get("timings")
-            if isinstance(timings, Mapping):
+            if progress.get("processing_elapsed_s") is not None:
+                timing_suffix = f" in {float(progress['processing_elapsed_s']):.1f}s (processing)"
+            elif isinstance(timings, Mapping):
                 try:
                     timing_suffix = f" in {float(timings.get('total_s')):.1f}s"
                 except (TypeError, ValueError):

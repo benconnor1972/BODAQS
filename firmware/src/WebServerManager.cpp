@@ -1,3 +1,6 @@
+#include "WebBundle.h"
+#include "LoggingManager.h"
+#include "StorageManager.h"
 #include <WiFi.h>
 #include <WebServer.h>
 #include <Arduino.h>
@@ -18,6 +21,7 @@
 #include "Routes_Config.h"
 #include "Routes_Api.h"
 #include "Routes_Static.h"
+#include "HttpFileSender.h"
 #include "HtmlUtil.h"
 #include "DebugLog.h"
 using namespace HtmlUtil;
@@ -29,7 +33,7 @@ using namespace HtmlUtil;
 
 
 // --- Module state ---
-static WebServer* g_server = nullptr;
+static HttpFileSender::CheckedWebServer* g_server = nullptr;
 static WebServerManager::IsLoggingFn g_isLogging = nullptr;
 static bool g_running = false;
 
@@ -107,19 +111,20 @@ static void appendVfsProbe_(String& out, const char* label, const char* path) {
 // -------------------- public API --------------------
 void WebServerManager::begin(IsLoggingFn isLogging) {
   g_isLogging = isLogging;
-  (void)WebServerManager::prepareServer_();
+  // Allocate the server and routes only when a network is ready to serve.
 }
 
 void WebServerManager::attachConfig(LoggerConfig* cfg) {
   g_cfgPtr = cfg;
-  (void)WebServerManager::prepareServer_();
+  // Allocate the server and routes only when a network is ready to serve.
 }
 
 void WebServerManager::setStaConfig(const String& ssid, const String& password) {
 } //no-op. legacy
 
 bool WebServerManager::canStart() {
-  // Only block while logging; storage is owned by StorageManager.
+  if (LoggingManager::configurationLocked() || StorageManager_recordingIoPending()) return false;
+  // Storage remains owned through finalization.
   if (g_isLogging && g_isLogging()) {
     return false;
   }
@@ -167,11 +172,12 @@ bool WebServerManager::start() {
 
 
 void WebServerManager::stop() {
-  if (!g_running) return;
-
   if (g_server) {
-    g_server->stop();     // if available in your core; safe to call if it exists
+    g_server->stop();
+    delete g_server;
+    g_server = nullptr;
   }
+  WebBundle::end();
   g_running = false;
 }
 
@@ -180,13 +186,13 @@ bool WebServerManager::isRunning() { return g_running; }
 bool WebServerManager::prepareServer_() {
   if (g_server) return true;
 
-  g_server = new (std::nothrow) WebServer(80);
+  g_server = new (std::nothrow) HttpFileSender::CheckedWebServer(80);
   if (!g_server) {
     WS_LOGE("prepareServer: WebServer allocation failed\n");
     return false;
   }
 
-  static const char* kHeaderKeys[] = { "Range", "HX-Request" };
+  static const char* kHeaderKeys[] = { "Range", "HX-Request", "X-Config-Revision", "Content-Type" };
   g_server->collectHeaders(kHeaderKeys, sizeof(kHeaderKeys) / sizeof(kHeaderKeys[0]));
   setupRoutes();
   WS_LOGI("prepareServer: routes registered\n");
@@ -236,7 +242,7 @@ void WebServerManager::setupRoutes() {
   g_server->on("/", HTTP_GET, handleRoot);
 
   // Delegate
-  registerStaticRoutes(*g_server);
+  WebBundle::registerRoutes(*g_server);
   registerFileRoutes(*g_server);
   registerConfigRoutes(*g_server);
   registerApiRoutes(*g_server);
@@ -321,8 +327,7 @@ void WebServerManager::setupRoutes() {
 
 void WebServerManager::handleRoot() {
   noteHttpActivity_();
-  g_server->sendHeader(F("Location"), F("/files"));
-  g_server->send(303, "text/plain", "Files");
+  WebBundle::serveShell(*g_server);
 }
 
 void WebServerManager::handleNotFound() {

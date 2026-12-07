@@ -1,15 +1,21 @@
+#include "RecordingProfileFingerprint.h"
 #include "BdqLogWriter.h"
+#include "RecordingReadiness.h"
 
 #include <limits.h>
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
 #include "BoardProfile.h"
+#include "CanMasterManager.h"
 #include "FirmwareInfo.h"
 #include "SensorManager.h"
 #include "DebugLog.h"
 #include "LoggerLimits.h"
 #include "BMI270Profile.h"
+#include "ImuAdmission.h"
+#include "SensorAssignment.h"
+#include "SensorRegistry.h"
 
 #define BDQ_LOGE(...) LOGE_TAG("BDQ", __VA_ARGS__)
 #define BDQ_LOGW(...) LOGW_TAG("BDQ", __VA_ARGS__)
@@ -302,6 +308,44 @@ void appendKeyUInt_(JsonOutput& out, uint8_t depth, const char* key, uint64_t va
   out += comma ? F(",\n") : F("\n");
 }
 
+void appendIndent_(JsonOutput& out, uint8_t depth);
+
+const char* issueImpactKey_(SensorIssueImpact impact) {
+  switch (impact) {
+    case SensorIssueImpact::ExcludeSensor: return "sensor_excluded";
+    case SensorIssueImpact::ExcludeProvider: return "provider_excluded";
+    case SensorIssueImpact::BlockSession: return "session_blocked";
+    case SensorIssueImpact::None:
+    default: return "none";
+  }
+}
+
+void appendSessionWarnings_(JsonOutput& out, uint8_t depth) {
+  const SensorDiagnosticList& diagnostics = SensorManager::sessionDiagnostics();
+  appendKey_(out, depth, "warnings");
+  if (diagnostics.count() == 0) {
+    out += F("[]\n");
+    return;
+  }
+
+  out += F("[\n");
+  for (uint8_t index = 0; index < diagnostics.count(); ++index) {
+    const SensorDiagnosticIssue* issue = diagnostics.at(index);
+    if (!issue) continue;
+    appendIndent_(out, depth + 1);
+    out += F("{\n");
+    appendKeyString_(out, depth + 2, "code", sensorIssueCodeKey(issue->code));
+    appendKeyString_(out, depth + 2, "impact", issueImpactKey_(issue->impact));
+    appendKeyUInt_(out, depth + 2, "sensor_index", issue->sensorIndex);
+    appendKeyUInt_(out, depth + 2, "related_sensor_index",
+                   issue->relatedSensorIndex, false);
+    appendIndent_(out, depth + 1);
+    out += (index + 1 < diagnostics.count()) ? F("},\n") : F("}\n");
+  }
+  appendIndent_(out, depth);
+  out += F("]\n");
+}
+
 void appendKeyInt_(JsonOutput& out, uint8_t depth, const char* key, int32_t value, bool comma = true) {
   appendKey_(out, depth, key);
   char buf[16];
@@ -332,6 +376,48 @@ void appendKeyBool_(JsonOutput& out, uint8_t depth, const char* key, bool value,
   out += comma ? F(",\n") : F("\n");
 }
 
+void appendCanMaster_(JsonOutput& out, uint8_t depth, bool comma = true) {
+  const auto& diagnostics = CanMasterManager::diagnostics();
+  appendKey_(out, depth, "can_fd_master");
+  out += F("{\n");
+  appendKeyString_(out, depth + 1, "mode",
+                   ConfigManager::canMasterModeKey(diagnostics.mode));
+  appendKeyString_(out, depth + 1, "state",
+                   CanMasterManager::stateKey(diagnostics.state));
+  appendKeyBool_(out, depth + 1, "profile_supported",
+                 diagnostics.profileSupported);
+  appendKeyBool_(out, depth + 1, "present", CanMasterManager::present());
+  appendKeyBool_(out, depth + 1, "compatible", diagnostics.compatible);
+  appendKeyBool_(out, depth + 1, "irq_available", diagnostics.irqAvailable);
+  appendKeyUInt_(out, depth + 1, "protocol_version",
+                 diagnostics.protocolVersion);
+  appendKeyUInt_(out, depth + 1, "firmware_version",
+                 diagnostics.firmwareVersion);
+  appendKeyUInt_(out, depth + 1, "capabilities", diagnostics.capabilities);
+  appendKeyUInt_(out, depth + 1, "hardware_uid", diagnostics.hardwareUid);
+  appendKey_(out, depth + 1, "status");
+  out += F("{\n");
+  appendKeyBool_(out, depth + 2, "supported", diagnostics.statusSupported);
+  appendKeyBool_(out, depth + 2, "valid", diagnostics.statusValid);
+  appendKeyUInt_(out, depth + 2, "flags", diagnostics.statusFlags);
+  appendKeyUInt_(out, depth + 2, "uptime_ms", diagnostics.masterUptimeMs);
+  appendKeyUInt_(out, depth + 2, "reset_cause", diagnostics.masterResetCause);
+  appendKeyUInt_(out, depth + 2, "slots_received",
+                 diagnostics.masterSlotsReceived);
+  appendKeyUInt_(out, depth + 2, "malformed_slots",
+                 diagnostics.masterMalformedSlots);
+  appendKeyUInt_(out, depth + 2, "spi_recoveries",
+                 diagnostics.masterSpiRecoveries);
+  appendKeyUInt_(out, depth + 2, "can_rx_frames", diagnostics.canRxFrames);
+  appendKeyUInt_(out, depth + 2, "can_tx_frames", diagnostics.canTxFrames);
+  appendKeyUInt_(out, depth + 2, "can_error_events",
+                 diagnostics.canErrorEvents, false);
+  appendIndent_(out, depth + 1);
+  out += F("}\n");
+  appendIndent_(out, depth);
+  out += comma ? F("},\n") : F("}\n");
+}
+
 const TimingSummary& emptyTimingSummary_() {
   static const TimingSummary empty;
   return empty;
@@ -359,9 +445,13 @@ const I2CBusSchedulerTimingStats& emptyI2CSchedulerTiming_() {
 
 void appendKeyFloat_(JsonOutput& out, uint8_t depth, const char* key, float value, bool comma = true) {
   appendKey_(out, depth, key);
-  char buf[32];
-  snprintf(buf, sizeof(buf), "%.6f", (double)value);
-  out += buf;
+  if (!isfinite(value)) {
+    out += F("null");
+  } else {
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%.6f", (double)value);
+    out += buf;
+  }
   out += comma ? F(",\n") : F("\n");
 }
 
@@ -1517,6 +1607,174 @@ bool buildColumnLayout_() {
   return s_frameSize > 6;
 }
 
+
+// Snapshot sensor configuration only; Wi-Fi credentials and unrelated settings
+// are deliberately outside the recording contract. Called before acquisition.
+#if BODAQS_PRODUCTION_RECORDING
+void appendRecordingMembership_(JsonOutput& out,const LoggerConfig& cfg) {
+  const auto& observation=RecordingReadiness::session();const auto& decision=observation.decision;
+  appendKey_(out,1,"recording_membership");out+='{';
+  appendKeyString_(out,2,"schema","bodaqs.recording_membership.v1");
+  appendKeyString_(out,2,"stage","preparation_selected; final admission is in the session summary");
+  appendKeyString_(out,2,"mode",cfg.recordingBestEffort?"best_effort":"strict");
+  appendKeyBool_(out,2,"qualified",decision.qualified);
+  appendKeyBool_(out,2,"unqualified_candidate",decision.candidate);
+  appendKeyBool_(out,2,"diagnostic_only",decision.diagnosticOnly);
+  appendKeyString_(out,2,"qualification_profile",observation.profileId);
+  appendKeyUInt_(out,2,"qualification_revision",observation.profileRevision);
+  appendKeyUInt_(out,2,"requested_mask",decision.requested);
+  appendKeyUInt_(out,2,"selected_mask",decision.selected);
+  appendKeyUInt_(out,2,"excluded_mask",decision.excluded);
+  appendKey_(out,2,"sources");out+='[';bool separated=false;
+  for(uint8_t index=0;index<cfg.sensorCount();++index) {
+    SensorSpec spec;if(!cfg.getSensorSpec(index,spec)) continue;
+    if(separated) out+=',';
+    separated=true;out+='{';
+    const uint32_t bit=index<32?uint32_t{1}<<index:0;
+    appendKeyUInt_(out,3,"configured_index",index);
+    appendKeyString_(out,3,"sensor_id",spec.metadata && spec.metadata->stableId.length()?spec.metadata->stableId.c_str():spec.name);
+    appendKeyString_(out,3,"sensor_name",spec.name);
+    appendKeyString_(out,3,"sensor_type",spec.metadata && spec.metadata->typeToken.length()?spec.metadata->typeToken.c_str():SensorRegistry::typeKey(spec.type));
+    appendKeyBool_(out,3,"requested",(decision.requested&bit)!=0);
+    appendKeyBool_(out,3,"selected_at_preparation",(decision.selected&bit)!=0);
+    appendKeyBool_(out,3,"zero_data_exclusion",(decision.excluded&bit)!=0);
+    appendKeyString_(out,3,"exclusion_reason",(decision.excluded&bit)?
+        ((observation.invalid&bit)?"unsupported_or_ambiguous":"unavailable"):"none",false);
+    out+='}';
+  }
+  out+="]},\n";
+}
+#endif
+
+void appendRecordingConfiguration_(JsonOutput& out, const LoggerConfig& cfg, bool comma = true) {
+  appendKey_(out, 1, "recording_configuration");
+  out += F("{\n");
+  appendKeyString_(out, 2, "schema", cfg.recordingProfileId[0] ? "bodaqs.recording_configuration.v2" : "bodaqs.recording_configuration.v1");
+  if (cfg.recordingProfileId[0]) {
+    char fingerprint[17]; RecordingProfiles::acquisitionFingerprint(cfg, fingerprint);
+    appendKeyString_(out, 2, "profile_id", cfg.recordingProfileId);
+    appendKeyString_(out, 2, "profile_name", cfg.recordingProfileName);
+    appendKeyString_(out, 2, "acquisition_fingerprint", fingerprint);
+    appendKeyString_(out, 2, "fingerprint_contract", "bodaqs.capture_fingerprint.v1");
+    appendKeyString_(out, 2, "recording_policy", cfg.recordingBestEffort ? "best_effort" : "strict");
+    appendKeyString_(out, 2, "settings_evidence", "desired_projection; applied settings declared by each stream");
+  } else appendKeyUInt_(out, 2, "local_row_rate_hz", cfg.sampleRateHz);
+  appendKeyUInt_(out, 2, "calibration_snapshot_version", 1);
+  appendKey_(out, 2, "sensors");
+  out += '[';
+  bool separated = false;
+  for (uint8_t index = 0; index < cfg.sensorCount(); ++index) {
+    SensorSpec spec;
+    if (!cfg.getSensorSpec(index, spec)) continue;
+    if (separated) out += ',';
+    separated = true;
+    out += F("{\n");
+    appendKeyUInt_(out, 3, "configured_index", index);
+    appendKeyString_(out, 3, "sensor_id", spec.metadata && spec.metadata->stableId.length() ? spec.metadata->stableId.c_str() : spec.name);
+    appendKeyString_(out, 3, "sensor_name", spec.name);
+    appendKeyString_(out, 3, "sensor_type", spec.metadata && spec.metadata->typeToken.length() ? spec.metadata->typeToken.c_str() : SensorRegistry::typeKey(spec.type));
+    appendKeyBool_(out, 3, "configured_muted", spec.mutedDefault);
+#if BODAQS_PRODUCTION_RECORDING
+    const bool stringPot=spec.type==SensorType::AS5600StringPotAnalog || spec.type==SensorType::AS5600StringPotI2C;
+#else
+    const bool stringPot=false;
+#endif
+    char countStream[64]{};
+    const bool nativeAnalog = cfg.recordingProfileId[0] && spec.type == SensorType::AnalogPot;
+    if(stringPot || nativeAnalog) snprintf(countStream,sizeof countStream,"%s_counts",spec.name);
+    appendKeyString_(out, 3, "stream_key", spec.type == SensorType::AnalogPot && !nativeAnalog ? "primary" : countStream);
+    const auto assignment = sensorAssignment(spec, board::gBoard);
+    const char* kind = "unknown";
+    switch (assignment.kind) {
+      case SensorAssignment::Kind::ExternalAdc: kind = "external_adc"; break;
+      case SensorAssignment::Kind::Gpio: kind = "gpio"; break;
+      case SensorAssignment::Kind::I2C: kind = "i2c"; break;
+      case SensorAssignment::Kind::Uart: kind = "uart"; break;
+      case SensorAssignment::Kind::NodeImu: kind = "can_imu"; break;
+      case SensorAssignment::Kind::NodeAnalog: kind = "can_analog"; break;
+      case SensorAssignment::Kind::NodeI2C: kind = "can_i2c"; break;
+      default: break;
+    }
+    appendKey_(out, 3, "assignment"); out += '{';
+    appendKeyString_(out, 4, "kind", kind);
+    appendKeyUInt_(out, 4, "provider_kind", static_cast<unsigned>(assignment.provider.kind));
+    appendKeyUInt_(out, 4, "provider_index", assignment.provider.index);
+    appendKeyInt_(out, 4, "bus", assignment.bus);
+    appendKeyInt_(out, 4, "input", assignment.input);
+    appendKeyInt_(out, 4, "negative_input", assignment.negativeInput, false);
+    out += F("},\n");
+    appendKey_(out, 3, "parameters"); out += '{';
+    for (uint16_t parameter = 0; parameter < spec.params.size(); ++parameter) {
+      if (parameter) out += ',';
+      appendJsonEscaped_(out, spec.params.keyAt(parameter)); out += ':';
+      appendJsonEscaped_(out, spec.params.valueAt(parameter));
+    }
+    out += F("},\n");
+    appendKey_(out, 3, "raw_fields"); out += '[';
+    if(stringPot) out+=F("\"wrapped_count\",\"unwrapped_count\"");
+    if(nativeAnalog) out+=F("\"raw_count\"");
+    bool fieldSeparated = stringPot || nativeAnalog;
+    const auto columns = SensorManager::describeSensorColumns(nullptr, 0, true);
+    for (uint16_t column = 0; column < columns; ++column) {
+      SensorColumnDescriptor descriptor;
+      if (!SensorManager::describeSensorColumnAt(column, descriptor, true) ||
+          !descriptor.raw || strcmp(descriptor.sensorName, spec.name)) continue;
+      if (fieldSeparated) out += ',';
+      fieldSeparated = true;
+      appendJsonEscaped_(out, descriptor.columnId[0] ? descriptor.columnId : descriptor.csvHeader);
+    }
+    out += F("],\n");
+    const bool analog = spec.type == SensorType::AnalogPot &&
+        assignment.provider.kind == SensorProviderKind::Local &&
+        (assignment.kind == SensorAssignment::Kind::ExternalAdc || assignment.kind == SensorAssignment::Kind::Gpio);
+    appendKey_(out, 3, "count_domain"); out += '{';
+    appendKeyString_(out, 4, "id", analog ? "adc_u12_clamped_v1" : stringPot?"string_pot_counts_v1":"sensor_native_v1", analog);
+    if (analog) {
+      appendKeyUInt_(out, 4, "minimum", 0);
+      appendKeyUInt_(out, 4, "maximum", 4095, false);
+    }
+    out += F("},\n");
+    SensorMetadataDescriptor description;
+    bool described = false;
+    const auto sensorCount = SensorManager::describeSensors(nullptr, 0);
+    for (uint16_t sensor = 0; sensor < sensorCount; ++sensor) {
+      if (SensorManager::describeSensorAt(sensor, description) && !strcmp(description.name, spec.name)) {
+        described = true; break;
+      }
+    }
+    if (!described) description = SensorMetadataDescriptor{};
+    const bool calibrated = (analog || stringPot) && described && description.hasCalibration &&
+        description.sensorFullCount != description.sensorZeroCount &&
+        isfinite(description.sensorFullTravel) && description.sensorFullTravel > 0 &&
+        description.calibrationOutputUnit[0];
+    Calibration capture;
+    const bool haveCapture = ConfigManager::loadCalibrationByIndex(index, capture);
+    appendKey_(out, 3, "calibration"); out += '{';
+    appendKeyString_(out, 4, "model", analog ? "analog_geometry_v1" : stringPot?"string_pot_geometry_v1":"sensor_native_v1");
+    appendKeyBool_(out, 4, "available", calibrated);
+    appendKeyUInt_(out, 4, "capture_epoch_ms", haveCapture ? capture.ts_epoch_ms : 0);
+    appendKey_(out, 4, "captured_anchors"); out += '{';
+    appendKeyBool_(out, 5, "available", haveCapture);
+    appendKeyBool_(out, 5, "enabled", haveCapture && capture.enabled);
+    appendKeyUInt_(out, 5, "mode", static_cast<unsigned>(capture.mode));
+    appendKeyFloat_(out, 5, "r0_raw", capture.r0_raw);
+    appendKeyFloat_(out, 5, "r1_raw", capture.r1_raw);
+    appendKeyUInt_(out, 5, "capture_n", capture.capture_n);
+    appendKeyUInt_(out, 5, "capture_avg_ms", capture.capture_avg_ms, false);
+    out += F("},\n");
+    appendKeyString_(out, 4, "output_unit", calibrated ? description.calibrationOutputUnit : "");
+    appendKeyInt_(out, 4, "installed_zero_count", description.installedZeroCount);
+    appendKeyInt_(out, 4, "sensor_zero_count", description.sensorZeroCount);
+    appendKeyInt_(out, 4, "sensor_full_count", description.sensorFullCount);
+    appendKeyFloat_(out, 4, "sensor_full_travel", description.sensorFullTravel);
+    appendKeyBool_(out, 4, "invert", description.invert, false);
+    out += F("}\n}");
+  }
+  out += F("]\n  }");
+  if (comma) out += ',';
+  out += '\n';
+}
+
 bool serializeMetadataJson_(
     JsonOutput& out,
     const BdqLogSessionInfo& info,
@@ -1533,20 +1791,32 @@ bool serializeMetadataJson_(
   appendKeyString_(out, 1, "firmware_name", FirmwareInfo::name());
   appendKeyString_(out, 1, "firmware_version", FirmwareInfo::version());
   appendKeyString_(out, 1, "firmware_build", FirmwareInfo::buildDateTime());
+  appendKeyString_(out, 1, "firmware_recipe_id", FirmwareInfo::buildRecipe());
+  if(ImuAdmission::singleNodeSmokeBuild()) {
+    appendKeyString_(out, 1, "acquisition_test_mode", ImuAdmission::buildMode());
+    appendKeyBool_(out, 1, "acquisition_qualified", false);
+  }
   appendKeyString_(out, 1, "hardware_version", FirmwareInfo::boardName());
   appendKeyString_(out, 1, "recording_id", info.sessionId && *info.sessionId ? info.sessionId : "unknown");
   appendKeyString_(out, 1, "path", info.logPath);
   appendKeyUInt_(out, 1, "created_unix_us", info.createdUnixUs);
-  appendKeyUInt_(out, 1, "sample_rate_hz", info.sampleRateHz);
-  appendKeyUInt_(out, 1, "sample_period_us", info.samplePeriodUs);
+  if (!cfg || !cfg->recordingProfileId[0]) {
+    appendKeyUInt_(out, 1, "sample_rate_hz", info.sampleRateHz);
+    appendKeyUInt_(out, 1, "sample_period_us", info.samplePeriodUs);
+  }
   appendKeyString_(out, 1, "timezone", info.timezone && *info.timezone ? info.timezone : "unknown");
   appendKeyString_(out, 1, "started_at_utc", info.startedAtUtc);
   appendKeyString_(out, 1, "started_at_local", info.startedAtLocal);
+#if BODAQS_PRODUCTION_RECORDING
+  if(multiStream && cfg) appendRecordingMembership_(out,*cfg);
+#endif
+  if (multiStream && cfg) appendRecordingConfiguration_(out, *cfg);
   appendSensors_(out);
   appendDeviceConfigs_(out);
   appendImuConfigs_(out);
+  appendCanMaster_(out, 1);
   if (multiStream) {
-    appendKeyString_(out, 1, "native_stream_contract", "bodaqs.native_stream.v1");
+    appendKeyString_(out, 1, "native_stream_contract", cfg && cfg->recordingProfileId[0] ? "bodaqs.native_stream.v2" : "bodaqs.native_stream.v1");
     appendKeyUInt_(out, 1, "stream_count", streamCount);
     appendKey_(out, 1, "logger_monotonic_clock");
     out += F("{\n");
@@ -1566,6 +1836,10 @@ bool serializeMetadataJson_(
     appendKeyString_(out, 2, "source", wallClockAvailable ? "rtc" : "unavailable", false);
     out += F("  },\n");
   }
+  appendKey_(out, 1, "qc");
+  out += F("{\n");
+  appendSessionWarnings_(out, 2);
+  out += F("  },\n");
   appendKeyString_(out, 1, "log_format", cfg ? ConfigManager::logFormatKey(cfg->logFormat) : "bodaqs_compact_binary", false);
   out += F("}\n");
   return out.ok();

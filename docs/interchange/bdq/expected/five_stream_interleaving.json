@@ -1,0 +1,49 @@
+{
+  "errors": [],
+  "streams": {
+    "source_1": {
+      "records": [
+        {
+          "sequence": 0,
+          "value": 10
+        },
+        {
+          "sequence": 1,
+          "value": 11
+        }
+      ]
+    },
+    "source_2": {
+      "records": [
+        {
+          "sequence": 0,
+          "value": 20
+        }
+      ]
+    },
+    "source_3": {
+      "records": [
+        {
+          "sequence": 0,
+          "value": 30
+        }
+      ]
+    },
+    "source_4": {
+      "records": [
+        {
+          "sequence": 0,
+          "value": 40
+        }
+      ]
+    },
+    "source_5": {
+      "records": [
+        {
+          "sequence": 0,
+          "value": 50
+        }
+      ]
+    }
+  }
+}

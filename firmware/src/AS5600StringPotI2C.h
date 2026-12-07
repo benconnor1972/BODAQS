@@ -21,6 +21,7 @@ public:
   explicit AS5600StringPotI2C(const Params& p);
 
   void begin() override;
+  bool shutdown() override;
   bool describeI2CStartup(I2CStartupStatus& out) const override;
   bool retryI2CStartup(bool allowBusRecovery) override;
   void onLoggingStart() override;
@@ -42,16 +43,20 @@ public:
   uint16_t asyncTargetRateHz() const override;
   bool asyncMuted() const override { return muted(); }
   bool asyncAcquire() override;
+  void asyncMissedServiceSlots(uint64_t) override;
   bool asyncLatencySensitive() const override { return true; }
   uint32_t asyncEstimatedAcquireUs() const override { return 2000u; }
   void asyncSchedulerStarting() override;
   void asyncSchedulerStopped() override;
 
   static const ParamDef* paramDefs(size_t& count);
-  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault);
+  static Sensor* create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure = nullptr);
 
 protected:
   int readWrappedCountsOnce() const override;
+  bool readWrappedObservation(int32_t&) const override;
+  uint16_t countRecordingRateHz(uint16_t) const override {return asyncTargetRateHz();}
+  bool hasCountAuxiliary() const override {return true;}
 
 private:
   void beginImpl_(bool allowBusRecovery);

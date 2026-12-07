@@ -1,8 +1,8 @@
 #pragma once
-#include <WebServer.h>
+#include "HttpFileSender.h"
 
 // Registers /config (GET + POST)
-void registerConfigRoutes(WebServer& srv);
+void registerConfigRoutes(HttpFileSender::CheckedWebServer& srv);
 
 // optional (only if you like splitting later)
 // void registerConfigGeneral(WebServer& srv);

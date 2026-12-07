@@ -96,3 +96,7 @@ Backup of *.doc*
 *.xlk
 ~$*.ppt*
 *.~vsd*
+# Local scratch worktrees and temporary outputs
+.scratch/
+# Generated CAN firmware host-test executables
+firmware/can-fd/**/test/.build/

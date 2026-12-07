@@ -260,10 +260,10 @@ def _extract_series_for_selected_roles(
             ],
         )
 
-        bundle = extract_segments(
-            session["df"],
+        from ..segment import extract_session_segments
+        bundle = extract_session_segments(
+            session,
             local_event_df,
-            meta=session["meta"],
             schema=schema,
             request=req,
         )

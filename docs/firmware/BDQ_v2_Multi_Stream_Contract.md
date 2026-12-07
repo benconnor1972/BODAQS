@@ -1,5 +1,29 @@
 # BDQ v2 Multi-Stream Data Contract
 
+## Applicability and candidate status
+
+This document covers both the original `bodaqs.native_stream.v1` /
+`bdq.stream_catalog.v1` pair and the recording-profile `.v2` pair. Both use
+BDQLOG 2.0 and the same binary record prefix. The status and IDs listed below
+this notice describe the original accepted contract. The recording-profile
+extension is an implementation candidate on `design-recording-profiles`, with
+physical A8 v1.1 qualification outstanding; it is recommended for new format
+integrations, not represented as hardware-qualified.
+
+For profile recordings, the [recording-profile semantic expansion](#recording-profile-semantic-expansion)
+controls where it differs from original primary-based rules in ??7,14,16.
+No primary measurement stream or universal grid is required. Both declarations
+must agree and unsupported declarations must be rejected. Direct-sample sequence
+rules in ??4.3 and 7.1 are refined by the [CAN payload contract](BDQ_CAN_Payload_Contract.md):
+packet, unit and timing-companion prefixes count observations, not source samples.
+Their ticks are observations, not asserted sample acquisition times.
+
+Independent implementers should start with the [BDQ integration guide](../interchange/bdq/BDQ_Integration_Guide.md).
+Payload layouts and sequence/timing roles are indexed in the [payload reference](../interchange/bdq/BDQ_Payload_Reference.md).
+This clarification preserves historical recording interpretations; it does not
+change binary layouts or firmware/reader behavior.
+
+
 - Status: Accepted
 - File format: `BDQLOG v2.0`
 - Native stream contract ID: `bodaqs.native_stream.v1`
@@ -303,6 +327,9 @@ between streams.
 The existing `sensors`, `device_configs`, `imu_configs`, mounting,
 calibration and transform metadata should be retained. Every sensor-backed
 stream descriptor must refer to a sensor identity present in those objects.
+If configured sensors are excluded from a best-effort session, the metadata
+should also retain the logger's structured `qc.warnings` snapshot so absence
+and configuration faults remain visible after the session leaves the logger.
 
 ## 7. Stream catalog chunk
 
@@ -721,6 +748,13 @@ For BDQ v2:
 - every other raw stream is exposed directly through `stream_dfs` and
   `secondary_streams` using its `stream_key` and semantic metadata.
 
+Raw stream decoding retains records outside the primary interval. Normal
+BODAQS session loading trims aligned IMU data to the inclusive interval from
+the first through the last primary sample and records the before/after counts
+in that stream's `primary_interval_trim` metadata. This makes the imported
+session boundary unambiguous without deleting pre-roll or final-drain evidence
+from the BDQ file.
+
 There is no general lossless BDQ v2-to-v1 conversion because v1 has only one
 implicit timebase. A CSV export must either export one native stream per file
 or explicitly resample selected streams and describe that derived operation.
@@ -776,3 +810,51 @@ format, and are not part of v2.0:
 - multiple files linked into one logical session;
 - encrypted or authenticated chunks; and
 - embedded derived/resampled streams with full processing provenance.
+
+## Recording-profile semantic expansion
+
+The BDQLOG container remains version 2. Profile recordings declare
+`bodaqs.native_stream.v2` metadata with `bdq.stream_catalog.v2`; readers supporting
+only the original contract reject that declaration. Historical v1 catalogues and
+native-stream v1 metadata retain their decoding and primary-dataframe behavior.
+The two declarations must agree.
+
+Each profile recording declares one `system` stream with kind `system`, logger
+monotonic clock and `bodaqs.logger_control.v1` payload. Its irregular control
+records contain the ordinary 12-byte prefix followed by `host_high_us` (uint32,
+offset12), `event_kind` (uint32,offset16: 1 START,2 STOP), and `reason_code`
+(uint32,offset20). The complete logger timestamp is
+`(host_high_us << 32) | native_tick`. No measurement channels or fabricated sample
+rows are created for this stream. Duplicate/reversed boundaries are invalid.
+
+START brackets acquisition initiation, after file preparation and before local
+or remote producer activation; STOP follows producer retirement/tail handoff,
+before file finalization. File creation, RTC anchors and individual source
+coverage remain distinct evidence. A missing STOP leaves the acquisition tail
+unknown; missing final summary separately leaves finalization unknown. An
+interrupted prefix never receives a synthetic stop.
+
+The embedded recording configuration v2 carries profile identity/name, policy,
+shared installation/calibration and desired capture projection. Applied settings
+remain the verified per-stream descriptors and diagnostics. Its acquisition
+fingerprint excludes logger/Wi-Fi settings and differs from the whole-file edit
+revision, which must never be logged as acquisition provenance. Catalogue sensor
+IDs can hold the complete 36-byte stable identity.
+
+New Session metadata uses `data_layout: native_multistream_v1`, explicit
+`recording_bounds` and per-source `source_coverage`. All raw streams remain under
+`stream_dfs`; compatibility `df`/`df_raw` may be empty. Diagnostic-only import and
+artifact reload preserve system evidence and report `measurement_status: none`.
+Untimed retained measurements stay available; unknown source epochs are not
+stitched next to another epoch to invent a timestamp. New profile sessions do not
+use primary-derived trimming or origins. The source-local preprocessing and
+consumer contracts are documented in the [native Session extension](../analysis/contracts/BODAQS_Native_Session_Contract_v1.md).
+Physical qualification remains separate; see the [verification report](Recording_Profile_Verification.md).
+
+Profile analog count streams use `bodaqs.analog_counts.v1`: 28-byte records with
+raw count, full host high word and start-command low/high words. Descriptor
+semantics declare verified read completion as the timestamp upper bound and
+retain the start-command-to-read acquisition window. Different inputs publish
+only their own newly verified conversions. Rotary/string-pot/GPS low-32 native
+ticks carry exact full-host timing observations, including epoch/recovery anchors;
+interrupted import uses these observations without inventing a primary clock.

@@ -249,3 +249,23 @@ tbody tr:hover {
   fieldset { padding: var(--space-sm); }
   th, td { padding: var(--space-xs); font-size: 0.85em; }
 }
+
+/* Sensor-list actions share the Edit link appearance while retaining forms. */
+a.sensor-list-action,
+button.sensor-list-action {
+  font: inherit;
+  color: LinkText;
+  text-decoration: underline;
+}
+
+button.sensor-list-action,
+button.sensor-list-action:hover {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+button.sensor-list-action:disabled {
+  color: var(--dim-grey);
+}

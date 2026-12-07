@@ -2,38 +2,26 @@
 #include "Sensor.h"
 
 int32_t sampleAverageCounts(Sensor* s, uint16_t windowMs, uint16_t minSamples) {
-  if (!s || !s->hasRawCounts()) return 0;
-
-  const unsigned long until = millis() + windowMs;
-  int64_t sum = 0;
-  uint32_t n = 0;
-
-  while ((long)(until - millis()) > 0) {
-    sum += (int32_t)s->currentRawCounts();
-    ++n;
-    delay(1); // yield
+  if(!s || !s->hasRawCounts())return INT32_MIN;
+  const auto until=millis()+windowMs;int64_t sum=0;uint32_t count=0,extra=0;
+  while((long)(until-millis())>0 || (count<minSamples && extra++<minSamples)) {
+    const auto value=s->currentRawCounts();
+    if(value!=INT32_MIN) {sum+=value;++count;}
+    delay(1);
   }
-  if (n < minSamples) {
-    // take a few extra samples to meet minSamples
-    while (n < minSamples) {
-      sum += (int32_t)s->currentRawCounts();
-      ++n;
-      delay(1);
-    }
-  }
-  return (int32_t)(sum / (int64_t)n);
+  return count && count>=minSamples?int32_t(sum/count):INT32_MIN;
 }
 
 bool RangeCapture::captureStart(Sensor* s, uint16_t windowMs, uint16_t minSamples) {
-  if (!s || !s->hasRawCounts()) return false;
+  if(!s || !s->hasRawCounts())return false;
   start = sampleAverageCounts(s, windowMs, minSamples);
-  haveStart = true;
-  return true;
+  haveStart=start!=INT32_MIN;
+  return haveStart;
 }
 
 bool RangeCapture::captureFinish(Sensor* s, uint16_t windowMs, uint16_t minSamples) {
-  if (!s || !s->hasRawCounts()) return false;
+  if(!s || !s->hasRawCounts())return false;
   finish = sampleAverageCounts(s, windowMs, minSamples);
-  haveFinish = true;
-  return true;
+  haveFinish=finish!=INT32_MIN;
+  return haveFinish;
 }

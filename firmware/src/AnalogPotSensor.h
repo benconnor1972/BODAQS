@@ -5,6 +5,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <limits.h>         // for INT32_MAX / INT32_MIN
+#include "PublishedSensorCounts.h"
+#include "AnalogCountStream.h"
 
 class AnalogPotSensor : public Sensor {
 public:
@@ -39,16 +41,28 @@ public:
 
   // ---------- Sensor interface ----------
   void begin() override;
-  void loop() override {}
+  void loop() override;
+  void publishAcquiredCounts(int32_t counts, uint32_t tickUs, uint16_t status) override;
 
   void applyConfig(const LoggerConfig&) override; // currently no-op
 
   bool muted() const override { return m_muted; }
   void setMuted(bool m) override { m_muted = m; }
 
+  bool observeLoggingReadiness(const LoggerConfig&, uint16_t, char*, size_t) const override;
+  bool prepareLoggingStart(const LoggerConfig&, uint16_t, char*, size_t) override;
+  bool startLoggingSession(char*, size_t) override;
+  bool usesBdqV2NativeStream() const override { return m_profileRecording; }
+  bool describeBdqV2Stream(uint16_t, BdqV2StreamDescriptor&) override;
+  bool describeRuntimeDiagnostics(SensorRuntimeDiagnostics&) const override;
+  void publishAcquisitionCounts(int32_t, uint64_t, uint16_t, uint32_t, uint64_t = 0) override;
+  void onLoggingStop() override;
+  void onLoggingStart() override;
+  void onLoggingFinalized() override;
   uint8_t columnCount() const override;
   void getColumnName(uint8_t idx, char* out, size_t cap) const override;
   void sampleValues(float* out, uint8_t max) override;
+  void sampleRowValues(float* out, uint8_t max, const LocalAdcSnapshot& snapshot) override;
   bool describeColumn(uint8_t idx, SensorColumnDescriptor& out) const override;
   bool describeSensorMetadata(SensorMetadataDescriptor& out) const override;
   int32_t installedZeroCount() const { return installed_zero_count_; }
@@ -70,7 +84,7 @@ public:
   bool      finishCalibration(bool persist) override;
   CalPhase  currentCalPhase() const override { return cal_.phase; }
 
-  bool      hasRawCounts() const override { return true; }
+  bool      hasRawCounts() const override;
   int32_t   currentRawCounts() const override;      // pre-EMA preferred for calibration
   bool      readPreviewValue(OutputMode mode, float& value, char* unit, size_t unitCap) override;
   float     installedRange() const override { return m_installedRange; }
@@ -89,12 +103,20 @@ public:
 
   // ---------- Schema & factory for registry ----------
   static const ParamDef* paramDefs(size_t& count);
-  static Sensor*         create(const char* instanceName, const ParamPack& params, bool mutedDefault);
+  static Sensor*         create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure = nullptr);
 
 private:
+  AnalogCountStream m_nativeCounts;
+  bool m_profileRecording = false;
+  uint16_t m_nativeRateHz = 0;
+  PublishedSensorCounts m_publishedCounts;
+  uint32_t m_nextIdleSampleMs=0;
+  bool m_recordRaw = false;
   void  applyParams(const Params& p);
-  int   readOnce() const;
+  int   readOnce(const LocalAdcSnapshot* snapshot = nullptr, bool* valid=nullptr) const;
   void  sample(float& selectedOut, int& rawOut);
+  void  sample_(float& selectedOut, int& rawOut, const LocalAdcSnapshot* snapshot);
+  void  sampleValues_(float* out, uint8_t max, const LocalAdcSnapshot* snapshot);
   float normalize_(int counts) const;   // 0..1 after zero/full + invert + clamp
   float applyTransform_(float xNorm) const; // identity / LUT / POLY (all expect 0..1)
 

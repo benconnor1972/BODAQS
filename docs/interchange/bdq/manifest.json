@@ -1,0 +1,393 @@
+{
+  "schema": "bdq.conformance.v1",
+  "evidence": "synthetic; not hardware qualification",
+  "cases": [
+    {
+      "id": "original_types",
+      "capability": "core",
+      "file": "fixtures/original_types.bdq",
+      "expected": "expected/original_types.json",
+      "sha256": "b420f6f8a737234a09b19d3d85a48069c81f51913e77417ecd8262c613c3412a",
+      "expected_sha256": "7d4df84d8d544962a41107b4d1c3429d88be9c238c81073d08d65cbd3076f4b0",
+      "purpose": "All seven storage types, sparse timing, unknown event and chunk retained."
+    },
+    {
+      "id": "profile_diagnostic_only",
+      "capability": "core",
+      "file": "fixtures/profile_diagnostic_only.bdq",
+      "expected": "expected/profile_diagnostic_only.json",
+      "sha256": "e45b65b44f933c7b9bdecb5a5cb0bad6712aced5ed4604ad29ab64321a1a5577",
+      "expected_sha256": "0737a93ae51a71f259bc3dc1ff57bf3ed895c2569e3211a808a86e45e5050053",
+      "purpose": "No measurement stream or primary; full 64-bit START/STOP."
+    },
+    {
+      "id": "profile_missing_stop",
+      "capability": "recovery",
+      "file": "fixtures/profile_missing_stop.bdq",
+      "expected": "expected/profile_missing_stop.json",
+      "sha256": "ab2d32ff7d7d9c9752522ba243f3c0eb0a74122dd83a2ded1152062dc75b3fbf",
+      "expected_sha256": "b4aaa900dcb88d1ef2363cf7729e1112cf84d0957ed059568cffe53f7d27cebd",
+      "purpose": "Unknown acquisition tail and absent footer are distinct from corrupt data."
+    },
+    {
+      "id": "profile_duplicate_start",
+      "capability": "recovery",
+      "file": "fixtures/profile_duplicate_start.bdq",
+      "expected": "expected/profile_duplicate_start.json",
+      "sha256": "190dc920ca61b6e0bad4995e79a8cf08618da38a3c18de26b1441cdd0da232ed",
+      "expected_sha256": "dcbe187422c3b98ea574092751718937dd5f266a176e35399fa08ca8611d1a69",
+      "purpose": "Duplicate START is invalid."
+    },
+    {
+      "id": "zero_records",
+      "capability": "core",
+      "file": "fixtures/zero_records.bdq",
+      "expected": "expected/zero_records.json",
+      "sha256": "8dfde8041ca69cff1b803596951163e4d8bda878e06389e7de11c00467ccc0f9",
+      "expected_sha256": "95b158813612391f9dcfed6201dd0588311926d806157bcae5745e8d2b96e675",
+      "purpose": "Catalogued unavailable sources retain identity without fabricated samples."
+    },
+    {
+      "id": "five_stream_interleaving",
+      "capability": "core",
+      "file": "fixtures/five_stream_interleaving.bdq",
+      "expected": "expected/five_stream_interleaving.json",
+      "sha256": "5859a0f45abf761e479ffe4446c85fd7f45fae20388b8e05857e96ebce3fb969",
+      "expected_sha256": "a1d9e23257b199b0095420a6ecc7d2e448ac249a9a3bcde9c4f4def8e07ba3db",
+      "purpose": "Five independent descriptors and separated chunks for one stream; no inferred common grid."
+    },
+    {
+      "id": "profile_independent_analog",
+      "capability": "core",
+      "file": "fixtures/profile_independent_analog.bdq",
+      "expected": "expected/profile_independent_analog.json",
+      "sha256": "743c8acfc45458165ca489af2c27501228f62d69012ba2e75115ee0ad4c58b5f",
+      "expected_sha256": "2cbb9e7cd2cf17760ad702b11237ebe33ebf89d15493f277d1b6fb02e0b0dfd1",
+      "purpose": "Profile measurement sources have unequal counts/cadences and no primary."
+    },
+    {
+      "id": "observation_only",
+      "capability": "core",
+      "file": "fixtures/observation_only.bdq",
+      "expected": "expected/observation_only.json",
+      "sha256": "035cef4cda673eff63850944344dd3b927359de6e73cc90e1099233f8bb6a103",
+      "expected_sha256": "316ac3cc9205d80b2887a485249b20c8c3c1d22dc7c97e981da063d61b7d1505",
+      "purpose": "A timing-only chunk contains no sample records."
+    },
+    {
+      "id": "truncated_tail",
+      "capability": "recovery",
+      "file": "fixtures/truncated_tail.bdq",
+      "expected": "expected/truncated_tail.json",
+      "sha256": "4a1b8fefdec6fbdde21ba53cf34bb21cd3398c2ecd0b7f06b886d4d27e268c25",
+      "expected_sha256": "3afd958002fd3baf9576e3b5afee148694b37680bdce92a015450016ded22f75",
+      "purpose": "Retain valid prefix, stop at incomplete header."
+    },
+    {
+      "id": "crc_tail",
+      "capability": "recovery",
+      "file": "fixtures/crc_tail.bdq",
+      "expected": "expected/crc_tail.json",
+      "sha256": "d4cf6b9a9b09dba5530292c3c1d5f97623c5adf99ec06dc62432cbab7dce4a8e",
+      "expected_sha256": "80c69007b9c2cd6da10dc48fe8a4500c1d86a0389ea88673916f455c156f91b0",
+      "purpose": "A bad chunk CRC stops recovery without losing earlier records."
+    },
+    {
+      "id": "truncated_payload",
+      "capability": "recovery",
+      "file": "fixtures/truncated_payload.bdq",
+      "expected": "expected/truncated_payload.json",
+      "sha256": "d3e3f47509dc82e6c4591fba92e7d0f488a9aaa45fccbc13fdd7c356d76d2b32",
+      "expected_sha256": "1f539e75ef512b2211c364153ae26dc0186dde0e993570b427936e3caa2652ac",
+      "purpose": "Declared length exceeds bytes remaining."
+    },
+    {
+      "id": "unknown_payload",
+      "capability": "recovery",
+      "file": "fixtures/unknown_payload.bdq",
+      "expected": "expected/unknown_payload.json",
+      "sha256": "b77164c01a679790a530d493f159e4d441b6da7fe1ddbf68c11e12de6bdec694",
+      "expected_sha256": "3277b321f8b06cdadd99ad2c5ec81f7ade024110e1185f9ad7387dacfdcc4b15",
+      "purpose": "Generic typed fields and exact opaque bytes do not imply sensor-semantic support."
+    },
+    {
+      "id": "unsupported_storage",
+      "capability": "recovery",
+      "file": "fixtures/unsupported_storage.bdq",
+      "expected": "expected/unsupported_storage.json",
+      "sha256": "1bc3309ac300f0e032bc922146f8523f1e0b57ddfc3b8a052a5fb6e5cc108080",
+      "expected_sha256": "fef41afeb3230fc8da27c06dc4b4260004c24cfe803cee9235c7ceb4d7b703a5",
+      "purpose": "Unsupported structural types cannot be guessed."
+    },
+    {
+      "id": "out_of_bounds_field",
+      "capability": "recovery",
+      "file": "fixtures/out_of_bounds_field.bdq",
+      "expected": "expected/out_of_bounds_field.json",
+      "sha256": "c2d332e0dd270eef61999762161319def6ca75ef690e64d0baf143d5eca6c241",
+      "expected_sha256": "fef41afeb3230fc8da27c06dc4b4260004c24cfe803cee9235c7ceb4d7b703a5",
+      "purpose": "Channel range exceeds record size."
+    },
+    {
+      "id": "duplicate_stream_id",
+      "capability": "recovery",
+      "file": "fixtures/duplicate_stream_id.bdq",
+      "expected": "expected/duplicate_stream_id.json",
+      "sha256": "0f5e077c250aa3ed66b96e491c4e35df14a777a72e7f0ed2fffb558cbc02876a",
+      "expected_sha256": "fef41afeb3230fc8da27c06dc4b4260004c24cfe803cee9235c7ceb4d7b703a5",
+      "purpose": "Duplicate catalog identities are rejected."
+    },
+    {
+      "id": "undeclared_stream",
+      "capability": "recovery",
+      "file": "fixtures/undeclared_stream.bdq",
+      "expected": "expected/undeclared_stream.json",
+      "sha256": "de3d9bcdc07162cb71c73a0bb37a6bf91871c7a1fe5dae2dd600d0675c22101f",
+      "expected_sha256": "1e618d5dfb67303695022148dc1855d7d5fe119920ca66daf86731b92584c075",
+      "purpose": "Unknown data stream is rejected."
+    },
+    {
+      "id": "record_size_mismatch",
+      "capability": "recovery",
+      "file": "fixtures/record_size_mismatch.bdq",
+      "expected": "expected/record_size_mismatch.json",
+      "sha256": "3fdef9e2c4c034d2d9f6916fdbf1cf0c4012d0b4477a5c6bf3104184219b0025",
+      "expected_sha256": "0fee1a9902d7c150ba10a58058d3355cf6728a8c3a876646e068bfec7aa42128",
+      "purpose": "Stream-data record size must match catalog."
+    },
+    {
+      "id": "declaration_disagreement",
+      "capability": "recovery",
+      "file": "fixtures/declaration_disagreement.bdq",
+      "expected": "expected/declaration_disagreement.json",
+      "sha256": "63768dee5f575a1464a1c17ede43c287fdd09ec89172d071193a249279fb4e02",
+      "expected_sha256": "be26ddaa5e38a5e472e215876ce86b1b567114d95fafd936bb21dd76bcfd78d6",
+      "purpose": "Contract/catalog versions must agree."
+    },
+    {
+      "id": "unknown_contract",
+      "capability": "recovery",
+      "file": "fixtures/unknown_contract.bdq",
+      "expected": "expected/unknown_contract.json",
+      "sha256": "09ebb955e1e51a60e76b018dbbbd4ee7949884d562f670cb59bc2c92c97e510a",
+      "expected_sha256": "be26ddaa5e38a5e472e215876ce86b1b567114d95fafd936bb21dd76bcfd78d6",
+      "purpose": "Future structural contracts require explicit support."
+    },
+    {
+      "id": "foreign_contract_name",
+      "capability": "recovery",
+      "file": "fixtures/foreign_contract_name.bdq",
+      "expected": "expected/foreign_contract_name.json",
+      "sha256": "0d889b5d7633bf9148bacd60e17b4ee0167ca21c1709ee73bf39bd0fba98e985",
+      "expected_sha256": "be26ddaa5e38a5e472e215876ce86b1b567114d95fafd936bb21dd76bcfd78d6",
+      "purpose": "A familiar suffix does not authorize an unknown contract name."
+    },
+    {
+      "id": "empty_data_chunk",
+      "capability": "recovery",
+      "file": "fixtures/empty_data_chunk.bdq",
+      "expected": "expected/empty_data_chunk.json",
+      "sha256": "53b4a959717843d3c3088d1284a66e198a4705ec3c55768aab1e9336966397de",
+      "expected_sha256": "0fee1a9902d7c150ba10a58058d3355cf6728a8c3a876646e068bfec7aa42128",
+      "purpose": "Neither records nor observations is invalid."
+    },
+    {
+      "id": "reversed_observation",
+      "capability": "recovery",
+      "file": "fixtures/reversed_observation.bdq",
+      "expected": "expected/reversed_observation.json",
+      "sha256": "bd491d0eea1fc0a76358cc47b2a31071d2c44ca6f6f9996a4d1154ae773db8e9",
+      "expected_sha256": "3affbe5f35545db7607606e8b150000db12bab0275f9137e8b49575db991255b",
+      "purpose": "Reversed clock observation interval is rejected."
+    },
+    {
+      "id": "prefix_reserved",
+      "capability": "recovery",
+      "file": "fixtures/prefix_reserved.bdq",
+      "expected": "expected/prefix_reserved.json",
+      "sha256": "20a26b89e1a651c004cc2024cac1fc04c829abad4f68527440098403324b86fc",
+      "expected_sha256": "8560405bdbcdae38fce252ed05a9b0f47e55bbc42a6998a75cba19039a650dd3",
+      "purpose": "Common prefix reserved bits must be zero."
+    },
+    {
+      "id": "local_payloads",
+      "capability": "local",
+      "file": "fixtures/local_payloads.bdq",
+      "expected": "expected/local_payloads.json",
+      "sha256": "06d716e6885a267cb706e9d177ce9396e58fe3018dbccdd73e89d7f5b7068720",
+      "expected_sha256": "9d01340a8e691160be12e0239fae1cebd474b7885b034ae0620f668497929fe7",
+      "purpose": "Native counts, tracking uncertainty, invalid GPS UTC/fix and sensor status stay raw."
+    },
+    {
+      "id": "bmi270_wrap_gap_reset",
+      "capability": "local",
+      "file": "fixtures/bmi270_wrap_gap_reset.bdq",
+      "expected": "expected/bmi270_wrap_gap_reset.json",
+      "sha256": "2fc4fd6998a00f1ee025ee15d6f7fd249a56749f60d8b523b9f0756f2169784e",
+      "expected_sha256": "077b0dc3f290f95d5ab54b0e0ba791dc74366279c9233a07ce9701d92699c546",
+      "purpose": "Channel-defined mixed-rate IMU, native/sequence wrap, queue gap, recovery boundary; no invented alignment."
+    },
+    {
+      "id": "bmi270_regular",
+      "capability": "local",
+      "file": "fixtures/bmi270_regular.bdq",
+      "expected": "expected/bmi270_regular.json",
+      "sha256": "d1d23c2d7a79277a4014667109b593d5f9250a1bba06fbc495524e93ec94e4e7",
+      "expected_sha256": "ca4e87aee8e163746b5783a20254999484c059fc261625f1072cf079f7f9f967",
+      "purpose": "Regular direct-IMU channel-defined record without mixed-rate validity."
+    },
+    {
+      "id": "historical_as5600",
+      "capability": "local",
+      "file": "fixtures/historical_as5600.bdq",
+      "expected": "expected/historical_as5600.json",
+      "sha256": "533b2bb9be2050cd30021d4d13422fab8b28afa87c8e366cad3affa1335da62c",
+      "expected_sha256": "e5b7ffd50fe262f40afdb70dd0abd8bd5154e21dc524c37609273a8c9e877e95",
+      "purpose": "Historical channel-defined AS5600 layout remains distinct from rotary-count-v1."
+    },
+    {
+      "id": "can_packet",
+      "capability": "can",
+      "file": "fixtures/can_packet.bdq",
+      "expected": "expected/can_packet.json",
+      "sha256": "9bc1d86023e504f28f48ac51f71b9a0d16ad24b45bab2ca1e5aa09e354c0e2be",
+      "expected_sha256": "bd3cbb6e61c2f838d22260bb0fde0657496baee9f31e306fb2cb821425a61a98",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_packet_renamed_fields",
+      "capability": "can",
+      "file": "fixtures/can_packet_renamed_fields.bdq",
+      "expected": "expected/can_packet_renamed_fields.json",
+      "sha256": "509d37195df623882da0d8a1960316edde6b6d1dc7cadf5c159e376bc23eb954",
+      "expected_sha256": "bd3cbb6e61c2f838d22260bb0fde0657496baee9f31e306fb2cb821425a61a98",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_packet_companion_identity",
+      "capability": "can",
+      "file": "fixtures/can_packet_companion_identity.bdq",
+      "expected": "expected/can_packet_companion_identity.json",
+      "sha256": "380f96b20e61d3c508dc9ae058be14c5e61c8e4e1380c9abd5275ad8d7ce6bf8",
+      "expected_sha256": "43235fb6bbc59708880392d8573d9572aca48023f5bdd3a6a58a371d684108b7",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_packet_ambiguous",
+      "capability": "can",
+      "file": "fixtures/can_packet_ambiguous.bdq",
+      "expected": "expected/can_packet_ambiguous.json",
+      "sha256": "0b24299ad731a8d760cc80c69bed56d67b37fcc15d0a46703e7d1272a5ba50f9",
+      "expected_sha256": "cf3c30d8a84cdad9d7e71e81d190f8afc9eb0d354fe6f2cda67f5a8c018b6e43",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_low16_wrap",
+      "capability": "can",
+      "file": "fixtures/can_low16_wrap.bdq",
+      "expected": "expected/can_low16_wrap.json",
+      "sha256": "0048180ae3f5fc0b114db9672bf3ca8dee2df7de73370578966715d9bd54a170",
+      "expected_sha256": "f80d9805c5d1abc72605bc66ea9bc27edb0530801c139cd98d0073538a961bd1",
+      "purpose": "Multiple packet sequence constraints, retained originals, replay/reset/loss behavior."
+    },
+    {
+      "id": "can_known_gap",
+      "capability": "can",
+      "file": "fixtures/can_known_gap.bdq",
+      "expected": "expected/can_known_gap.json",
+      "sha256": "531840983ef119be874ced1afde131bc7de9b7c59ac59e7e63c811f954d4251b",
+      "expected_sha256": "31ee853a646b87fa14d5a74bafb0cdcef663cea379b756f8549a64f91d02ee86",
+      "purpose": "Multiple packet sequence constraints, retained originals, replay/reset/loss behavior."
+    },
+    {
+      "id": "can_reception_replay",
+      "capability": "can",
+      "file": "fixtures/can_reception_replay.bdq",
+      "expected": "expected/can_reception_replay.json",
+      "sha256": "6995c4485193d4970a37843e22ce94de9d04d0e03c869270e236e420cdd553b1",
+      "expected_sha256": "ba103181d4af017f92cc119e8b1809203bddf7c02e98665c21f562ae871bc070",
+      "purpose": "Multiple packet sequence constraints, retained originals, replay/reset/loss behavior."
+    },
+    {
+      "id": "can_source_reset",
+      "capability": "can",
+      "file": "fixtures/can_source_reset.bdq",
+      "expected": "expected/can_source_reset.json",
+      "sha256": "f734f8a08a0bc229ad515af948416d612e98edd6fdc5a44730aff54af1e81525",
+      "expected_sha256": "9c252846316395c6ec95c05eda2b9de160af067a372acb2d4236609b3e49d6a5",
+      "purpose": "Multiple packet sequence constraints, retained originals, replay/reset/loss behavior."
+    },
+    {
+      "id": "can_unknown_tail",
+      "capability": "can",
+      "file": "fixtures/can_unknown_tail.bdq",
+      "expected": "expected/can_unknown_tail.json",
+      "sha256": "e8ff65f163b8a734439699b9fea4fb0b076db747287f26060026ffe6c1fb8951",
+      "expected_sha256": "d84460fec70bc94abe710eeaff9b8c5d08b8e331a6ae4e862929674f53eddb32",
+      "purpose": "Multiple packet sequence constraints, retained originals, replay/reset/loss behavior."
+    },
+    {
+      "id": "can_unit_260",
+      "capability": "can",
+      "file": "fixtures/can_unit_260.bdq",
+      "expected": "expected/can_unit_260.json",
+      "sha256": "cede711f56c7ba4ea84ed76f78364c8ffaa885b7f0e7316cc2a2a184f51a942b",
+      "expected_sha256": "ae25104d97551c6e4c0905de63bae54e55a4b73823bb3869c680626797d026de",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_unit_516",
+      "capability": "can",
+      "file": "fixtures/can_unit_516.bdq",
+      "expected": "expected/can_unit_516.json",
+      "sha256": "7264c73006720b6fd41011fe475dca0d06371ad58115264b7e1011bfe3aab644",
+      "expected_sha256": "05985012dc6cc6e13c76c499d0c09be466baeae6a91b4fa716e4ebf2417db078",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_unit_upstream_crc",
+      "capability": "can",
+      "file": "fixtures/can_unit_upstream_crc.bdq",
+      "expected": "expected/can_unit_upstream_crc.json",
+      "sha256": "d583173f8ad4e46fa6c931268c70b3441d6019cb89758b76fb326869fa45a5a1",
+      "expected_sha256": "dd932316557764ec846a9659e1ce0d88c7e273cbda6d931c3395a8f6e38fe243",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_unit_companion_identity",
+      "capability": "can",
+      "file": "fixtures/can_unit_companion_identity.bdq",
+      "expected": "expected/can_unit_companion_identity.json",
+      "sha256": "952e9a79a74b161609efd6c1a224df11f6f8198aa7c6f793b2369985e57a84ec",
+      "expected_sha256": "38e93a06e50d8bb2dca2fbd9fd39e59a35152327156979f8df9de81a214e3fc6",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_unit_1028",
+      "capability": "can",
+      "file": "fixtures/can_unit_1028.bdq",
+      "expected": "expected/can_unit_1028.json",
+      "sha256": "19cd4d93132760ddb19e8ea8bec17a715c4d52aad472d21df058f60f63bb4bef",
+      "expected_sha256": "5d2422bb6cdf2bf0682b4d59242781b409a12355fb285aa1e0c723bf0cae7773",
+      "purpose": "Packed CAN readings retained with independent literal signed values and source boundaries."
+    },
+    {
+      "id": "can_imu6",
+      "capability": "can",
+      "file": "fixtures/can_imu6.bdq",
+      "expected": "expected/can_imu6.json",
+      "sha256": "6a73350e14b17cfd1c554fee84008128d3b4cf3e9384e3a78c9fd235f898a641",
+      "expected_sha256": "3614441cd0486d9ccee89e5a601f086c5b934a7286c3d9ca0d347a27f69a988c",
+      "purpose": "Literal independent six-axis sample vector; no clock epoch inferred."
+    },
+    {
+      "id": "can_evidence_wide",
+      "capability": "can",
+      "file": "fixtures/can_evidence_wide.bdq",
+      "expected": "expected/can_evidence_wide.json",
+      "sha256": "0f59d5bdf218000ac3be7aa2416eaa6362aa4420be9ae2b1fdfd33a52f3846d6",
+      "expected_sha256": "c2833b530ef29618bd6d233830e02dccab1aba25f71bd507cb0a327ed9080d00",
+      "purpose": "Evidence masks and full-width word pairs survive raw decoding."
+    }
+  ]
+}

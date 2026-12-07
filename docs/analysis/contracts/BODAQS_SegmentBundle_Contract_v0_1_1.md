@@ -1,4 +1,6 @@
 
+
+> Profile recordings use the additive [native Session contract v1](BODAQS_Native_Session_Contract_v1.md). The historical contract below retains its original meaning.
 # BODAQS SegmentBundle Contract (v0.1)
 
 **Status:** Draft (v0.1)  

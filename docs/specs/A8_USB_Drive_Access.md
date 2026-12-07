@@ -200,4 +200,3 @@ controller and SD ownership approach. Identity schema details and asynchronous
 API representation are technical design work within the agreed behavior, not
 claims of existing support. Any change to the agreed product behavior must be
 raised explicitly.
-

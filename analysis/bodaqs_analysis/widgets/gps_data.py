@@ -5,6 +5,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 import numpy as np
 import pandas as pd
+from ..native_streams import is_native, align_signal, continuous_intervals
 
 from bodaqs_analysis.gps_semantics import (
     GPSColumnSet,
@@ -170,6 +171,12 @@ def extract_gps_view_data(
             "longitude_deg": _to_numeric_series(chosen_df, lon_col).to_numpy(dtype=float),
         }
     )
+    native = is_native(session)
+    if native:
+        route_df["source_row"] = np.arange(len(chosen_df))
+        for key in ("clock_epoch", "continuity_segment", "status_flags"):
+            if key in chosen_df:
+                route_df[key] = chosen_df[key].to_numpy()
 
     alt_col = chosen_columns.altitude
     speed_col = chosen_columns.speed
@@ -195,12 +202,22 @@ def extract_gps_view_data(
         & np.isfinite(route_df["latitude_deg"].to_numpy(dtype=float))
         & np.isfinite(route_df["longitude_deg"].to_numpy(dtype=float))
     )
+    if native and chosen_columns.valid is not None and chosen_columns.valid in chosen_df:
+        mask &= _to_numeric_series(chosen_df, chosen_columns.valid).to_numpy(dtype=float) == 1
     route_df = route_df.loc[mask].copy()
     if route_df.empty:
         return None
 
-    route_df = route_df.sort_values("time_s", kind="stable")
-    route_df = route_df.loc[~route_df["time_s"].duplicated(keep="first")].reset_index(drop=True)
+    if native:
+        route_df = route_df.reset_index(drop=True)
+        if "status_flags" not in route_df:
+            route_df["status_flags"] = 0
+        missing = route_df.source_row.diff().fillna(1) != 1
+        route_df.loc[missing, "status_flags"] = route_df.loc[missing, "status_flags"].astype("uint64") | 1
+        route_df.attrs["native_coverage"] = True
+    else:
+        route_df = route_df.sort_values("time_s", kind="stable")
+        route_df = route_df.loc[~route_df["time_s"].duplicated(keep="first")].reset_index(drop=True)
 
     primary_time_bounds = None
     if primary_df is not None and not primary_df.empty:
@@ -257,8 +274,13 @@ def build_route_segments(route_df: pd.DataFrame) -> pd.DataFrame:
     alt = pd.to_numeric(route_df.get("altitude_m", pd.Series(np.nan, index=route_df.index)), errors="coerce").to_numpy(dtype=float)
     speed = pd.to_numeric(route_df.get("speed_mps", pd.Series(np.nan, index=route_df.index)), errors="coerce").to_numpy(dtype=float)
 
+    allowed_pairs = None
+    if route_df.attrs.get("native_coverage"):
+        allowed_pairs = {int(index) for run in continuous_intervals(route_df, ["latitude_deg", "longitude_deg"]) for index in run[:-1]}
     rows: list[dict[str, Any]] = []
     for i in range(len(route_df.index) - 1):
+        if allowed_pairs is not None and i not in allowed_pairs:
+            continue
         if not (
             np.isfinite(time_s[i])
             and np.isfinite(time_s[i + 1])
@@ -470,6 +492,14 @@ def subset_segments_by_window(
 def nearest_route_point(route_df: pd.DataFrame, *, time_s: Optional[float]) -> Optional[dict[str, float]]:
     if route_df is None or route_df.empty or time_s is None:
         return None
+    if route_df.attrs.get("native_coverage"):
+        session = {"meta": {"data_layout": "native_multistream_v1"}, "stream_dfs": {"route": route_df}}
+        target = np.array([time_s], dtype=float)
+        values = {field: align_signal(session, "route::" + field, target)[0]
+                  for field in ("latitude_deg", "longitude_deg", "altitude_m", "speed_mps")}
+        if not np.isfinite(values["latitude_deg"]) or not np.isfinite(values["longitude_deg"]):
+            return None
+        return {"time_s": float(time_s), **values}
 
     t = pd.to_numeric(route_df["time_s"], errors="coerce").to_numpy(dtype=float)
     mask = np.isfinite(t)

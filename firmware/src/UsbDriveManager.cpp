@@ -1,6 +1,6 @@
 #include "UsbDriveManager.h"
 
-#if defined(BODAQS_A8_USB_DRIVE)
+#if BODAQS_A8_USB_DRIVE
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <USB.h>
@@ -33,7 +33,10 @@ public:
 SemaphoreHandle_t ioLock = nullptr;
 sdmmc_card_t rawCard{};
 bool rawReady = false;
-DMA_ATTR uint8_t sector[512];
+constexpr size_t kSectorBytes = 512;
+constexpr size_t kReadBatchBytes = 4096;
+// Shared only under ioLock; keep SD DMA off potentially unsuitable USB buffers.
+DMA_ATTR uint8_t sector[kReadBatchBytes];
 std::atomic<bool> busy{false}, hostEjected{false}, ioFailed{false};
 std::atomic<uint32_t> lastIoMs{0};
 std::atomic<bool> usbConfigured{false}, mediaPublished{false};
@@ -85,7 +88,7 @@ bool beginRaw() {
   if (result != ESP_OK) return false;
   result = sdmmc_host_init_slot(host.slot, &slot);
   if (result == ESP_OK) result = sdmmc_card_init(&host, &rawCard);
-  if (result != ESP_OK || rawCard.csd.sector_size != sizeof(sector)) {
+  if (result != ESP_OK || rawCard.csd.sector_size != kSectorBytes) {
     host.deinit();
     return false;
   }
@@ -109,18 +112,24 @@ int32_t transfer(uint32_t lba, uint32_t offset, void* data, uint32_t size, bool 
     return -1; // Old host session; not an SD I/O failure.
   }
   busy = true;
-  const uint64_t address = uint64_t(lba) * sizeof(sector) + offset;
+  const uint64_t address = uint64_t(lba) * kSectorBytes + offset;
   bool ok = rawReady && StorageManager_cardDetected() &&
-            address + size <= uint64_t(rawCard.csd.capacity) * sizeof(sector);
+            address + size <= uint64_t(rawCard.csd.capacity) * kSectorBytes;
   auto* bytes = static_cast<uint8_t*>(data);
   uint64_t position = address;
   uint32_t remaining = size;
   while (ok && remaining) {
-    const uint32_t block = position / sizeof(sector);
-    const size_t within = position % sizeof(sector);
-    const size_t count = min(size_t(remaining), sizeof(sector) - within);
+    const uint32_t block = position / kSectorBytes;
+    const size_t within = position % kSectorBytes;
+    size_t count = min(size_t(remaining), kSectorBytes - within);
     esp_err_t result = ESP_OK;
-    if (!write || within || count != sizeof(sector)) result = sdmmc_read_sectors(&rawCard, sector, block, 1);
+    if (!write && within == 0 && remaining >= kSectorBytes) {
+      const size_t blocks = min(size_t(remaining) / kSectorBytes, kReadBatchBytes / kSectorBytes);
+      count = blocks * kSectorBytes;
+      result = sdmmc_read_sectors(&rawCard, sector, block, blocks);
+    } else if (!write || within || count != kSectorBytes) {
+      result = sdmmc_read_sectors(&rawCard, sector, block, 1);
+    }
     if (result == ESP_OK && write) {
       memcpy(sector + within, bytes, count);
       result = sdmmc_write_sectors(&rawCard, sector, block, 1);

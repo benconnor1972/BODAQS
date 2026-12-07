@@ -1,9 +1,15 @@
+#include <new>
+#include "As5600RecoverySettings.h"
+#include "I2CServiceProbe.h"
 #include "StartupLog.h"
 #include "AS5600AngleSensor.h"
+#include "CalibrationActivity.h"
+#include "RotaryRecordingDescriptor.h"
 
 #include <Arduino.h>
 #include <Wire.h>
 #include <math.h>
+#include <algorithm>
 #include <string.h>
 
 #include "ConfigManager.h"
@@ -379,6 +385,9 @@ void AS5600AngleSensor::recordRuntimeEvent_(SensorRuntimeEventType type) const {
 
 void AS5600AngleSensor::updateReadTransition_(bool readOk) const {
   if (!readOk) {
+#if BODAQS_PRODUCTION_RECORDING
+    if(m_asyncLoggingActive)noteRecordingFailure();
+#endif
     ++m_runtimeReadFailureStreak;
     if (m_runtimeReadFailureStreak > m_runtimeDiagnostics.readFailureStreakMax) {
       m_runtimeDiagnostics.readFailureStreakMax = m_runtimeReadFailureStreak;
@@ -400,6 +409,15 @@ void AS5600AngleSensor::updateReadTransition_(bool readOk) const {
 
 void AS5600AngleSensor::begin() {
   beginImpl_(true);
+}
+
+bool AS5600AngleSensor::shutdown() {
+  I2CBusScheduler::unregisterClient(this);
+  m_asyncLoggingActive = false;
+  m_bdqV2LoggingActive = false;
+  m_deferredRecoveryPending = false;
+  m_wire = nullptr;
+  return true;
 }
 
 bool AS5600AngleSensor::describeI2CStartup(I2CStartupStatus& out) const {
@@ -534,6 +552,7 @@ void AS5600AngleSensor::beginImpl_(bool allowBusRecovery) {
 }
 
 bool AS5600AngleSensor::reconfigureFromSpec(const SensorSpec& spec) {
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
   if (spec.type != SensorType::AS5600AngleI2C) return false;
 
   Params p;
@@ -544,6 +563,9 @@ bool AS5600AngleSensor::reconfigureFromSpec(const SensorSpec& spec) {
 }
 
 void AS5600AngleSensor::onLoggingStart() {
+#if BODAQS_PRODUCTION_RECORDING
+  m_recordingOwned=true;
+#endif
   resetSessionRuntimeDiagnostics_();
   m_asyncLoggingActive = true;
   m_asyncNextSeq = 0;
@@ -557,7 +579,9 @@ void AS5600AngleSensor::onLoggingStart() {
   m_bdqV2LoggingActive = false;
   m_bdqV2Sequence = 0;
   m_bdqV2ReadFailureActive = false;
+#if !BODAQS_PRODUCTION_RECORDING
   m_bdqV2Queue.reset();
+#endif
   resetAsyncSnapshot_();
   recordRuntimeEvent_(SensorRuntimeEventType::LoggingStart);
   (void)acquireAsyncSample_();
@@ -565,6 +589,9 @@ void AS5600AngleSensor::onLoggingStart() {
 }
 
 void AS5600AngleSensor::onLoggingStop() {
+#if BODAQS_PRODUCTION_RECORDING
+  m_countStream.stop();
+#endif
   recordRuntimeEvent_(SensorRuntimeEventType::LoggingStop);
   m_asyncLoggingActive = false;
   m_bdqV2LoggingActive = false;
@@ -584,6 +611,9 @@ void AS5600AngleSensor::onLoggingStop() {
 }
 
 void AS5600AngleSensor::onLoggingFinalized() {
+#if BODAQS_PRODUCTION_RECORDING
+  m_countStream.finalizeSession();m_recordingOwned=false;
+#endif
   if (!m_deferredRecoveryPending) return;
 
   // begin() performs a sensor-level probe, reapplies the configured volatile
@@ -654,6 +684,9 @@ bool AS5600AngleSensor::probe_() const {
 }
 
 bool AS5600AngleSensor::readRegBytesLocked_(uint8_t reg, uint8_t* out, uint8_t len) const {
+#if BODAQS_I2C_SERVICE_PROBE
+  I2CServiceProbe::Scope probe(m_busIndex,I2CServiceProbe::Driver);
+#endif
   I2CTransferPriorityScope transferPriority;
   if (!m_wire) {
     setRuntimeFailure_(SensorRuntimeFailureStage::BusUnavailable);
@@ -699,7 +732,11 @@ bool AS5600AngleSensor::readRegBytesLocked_(uint8_t reg, uint8_t* out, uint8_t l
 }
 
 size_t AS5600AngleSensor::pendingLoggingRows() const {
+#if BODAQS_PRODUCTION_RECORDING
+  return m_muted?0:m_countStream.pendingRecords();
+#else
   return m_muted ? 0 : m_bdqV2Queue.pendingRecords();
+#endif
 }
 
 bool AS5600AngleSensor::describeBdqV2Stream(
@@ -707,6 +744,9 @@ bool AS5600AngleSensor::describeBdqV2Stream(
     BdqV2StreamDescriptor& out) {
   if (m_muted || streamId == 0) return false;
 
+#if BODAQS_PRODUCTION_RECORDING
+  return describeRotaryCountStream_(m_countStream,streamId,name(),asyncTargetRateHz(),m_countProvenance,out);
+#else
   m_bdqV2Queue.setStreamId(streamId);
   out = BdqV2StreamDescriptor{};
   out.source = m_bdqV2Queue.source();
@@ -729,12 +769,16 @@ bool AS5600AngleSensor::describeBdqV2Stream(
   out.statusFlagCount =
       sizeof(kBdqV2StatusFlags) / sizeof(kBdqV2StatusFlags[0]);
   return out.valid();
+#endif
 }
 
 bool AS5600AngleSensor::readRawAngleBytesLocked_(uint8_t* out) const {
   I2CTransferPriorityScope transferPriority;
   if (!out) return false;
   if (m_readMode == I2CReadMode::RepeatedStart && m_rawAnglePointerPrimed) {
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::Scope probe(m_busIndex,I2CServiceProbe::Driver);
+#endif
     ++m_runtimeDiagnostics.fastReadAttempts;
     const size_t got = m_wire->requestFrom((int)m_i2cAddr, 2);
     if (got == 2) {
@@ -749,6 +793,9 @@ bool AS5600AngleSensor::readRawAngleBytesLocked_(uint8_t* out) const {
     }
     while (m_wire->available() > 0) (void)m_wire->read();
     ++m_runtimeDiagnostics.fastReadFallbacks;
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::fallback(m_busIndex);
+#endif
     m_rawAnglePointerPrimed = false;
   }
 
@@ -810,7 +857,9 @@ bool AS5600AngleSensor::readOutputBlock_(OutputSample& out) const {
       durationUs > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(durationUs));
   m_lastRawAcquiredUs = startedUs + (durationUs / 2u);
   if (!ok) return false;
-
+#if BODAQS_I2C_SERVICE_PROBE
+  I2CServiceProbe::rawCompleted(m_busIndex);
+#endif
   out.angle = decode12_(bytes[0], bytes[1]);
   return true;
 }
@@ -1062,6 +1111,11 @@ bool AS5600AngleSensor::readDeviceConfig_() const {
 }
 
 bool AS5600AngleSensor::maybeRefreshDeviceConfig_() const {
+#if BODAQS_PRODUCTION_RECORDING
+  // Only the verified recovery path may read settings during this session.
+  // Ordinary refresh must never redefine the expected acquisition settings.
+  if(m_asyncLoggingActive)return m_deviceConfigReadOk;
+#endif
   if (m_deviceConfigReadOk) return true;
 
   const uint32_t now = millis();
@@ -1232,6 +1286,9 @@ int AS5600AngleSensor::readRawAngleOnce_() const {
 
   uint16_t raw = 0;
   for (uint8_t attempt = 0; attempt < 3; ++attempt) {
+#if BODAQS_I2C_SERVICE_PROBE
+    I2CServiceProbe::attempt(m_busIndex,attempt!=0);
+#endif
     if (readRawAngle_(raw)) {
       maybeRefreshDeviceConfig_();
       return int(raw);
@@ -1278,7 +1335,8 @@ int32_t AS5600AngleSensor::calibrationCountsFromRaw_(int raw) const {
     return m_calLastUnwrapped;
   }
 
-  m_calLastUnwrapped += signedDeltaCounts_(raw, normalizeCount_(m_calLastUnwrapped));
+  const int64_t next=int64_t(m_calLastUnwrapped)+signedDeltaCounts_(raw,normalizeCount_(m_calLastUnwrapped));
+  m_calLastUnwrapped=next>INT32_MAX?INT32_MAX:next<INT32_MIN?INT32_MIN:static_cast<int32_t>(next);
   return m_calLastUnwrapped;
 }
 
@@ -1360,6 +1418,12 @@ bool AS5600AngleSensor::acquireAsyncSample_() const {
       m_lastRawAcquiredUs != 0 && m_lastRawAcquiredUs != previousRawAcquiredUs
       ? m_lastRawAcquiredUs
       : attemptStartedUs + ((attemptFinishedUs - attemptStartedUs) / 2u);
+#if BODAQS_PRODUCTION_RECORDING
+  const bool recovered=snapshot.readOk && m_runtimeReadFailureActive;
+  if(recovered && !verifyAs5600Recovery([this](){return readDeviceConfig_();},m_configConf,m_configZpos,m_configMpos,m_configMang)) {
+    snapshot.readOk=false;snapshot.reused=true;m_deviceConfigReadOk=false;
+  }
+#endif
   updateReadTransition_(snapshot.readOk);
 
   if (m_includeAngleColumn) {
@@ -1371,8 +1435,15 @@ bool AS5600AngleSensor::acquireAsyncSample_() const {
     snapshot.angle = snapshot.raw;
   }
 
+#if BODAQS_PRODUCTION_RECORDING
+  if(snapshot.readOk) snapshot.calibrationCounts=calibrationCountsFromRaw_(snapshot.raw);
+  snapshot.calibrationEpoch=m_calibrationEpoch;
+#endif
   publishAsyncSnapshot_(snapshot);
   enqueueBdqV2Record_(snapshot);
+#if BODAQS_I2C_SERVICE_PROBE
+  I2CServiceProbe::published(m_busIndex);
+#endif
   return snapshot.readOk;
 }
 
@@ -1380,6 +1451,18 @@ void AS5600AngleSensor::enqueueBdqV2Record_(
     const AsyncSnapshot& snapshot) const {
   if (!m_bdqV2LoggingActive) return;
 
+#if BODAQS_PRODUCTION_RECORDING
+  RotaryCountStream::Observation record;
+  record.hostUs=snapshot.acquiredUs;
+  record.sequence=snapshot.seq-2u;record.tickUs=static_cast<uint32_t>(snapshot.acquiredUs);
+  record.raw=snapshot.raw;record.angle=snapshot.angle;record.deviceStatus=snapshot.status;
+  record.agc=snapshot.agc;record.magnitude=snapshot.magnitude;
+  record.validity=(snapshot.readOk?1:0)|(snapshot.haveAngle?2:0)|(snapshot.haveDiagnostics?4:0)|(snapshot.reused?8:0);
+  record.readFailures=snapshot.rawReadFailures;record.diagnosticFailures=snapshot.diagnosticReadFailures;
+  if(!snapshot.readOk) {record.status|=32|BdqV2Format::TimingDegraded;m_bdqV2ReadFailureActive=true;}
+  else if(m_bdqV2ReadFailureActive) {record.status|=BdqV2Format::DiscontinuityBefore|BdqV2Format::SourceRecoveryBefore;m_bdqV2ReadFailureActive=false;}
+  (void)m_countStream.observe(record);
+#else
   AS5600BdqV2::Record record;
   record.sequence = m_bdqV2Sequence++;
   record.nativeTick = static_cast<uint32_t>(snapshot.acquiredUs);
@@ -1430,6 +1513,7 @@ void AS5600AngleSensor::enqueueBdqV2Record_(
   if (AS5600BdqV2::encodeRecord(record, encoded, sizeof(encoded))) {
     (void)m_bdqV2Queue.enqueueRecord(encoded, sizeof(encoded));
   }
+#endif
 }
 
 uint8_t AS5600AngleSensor::columnCount() const {
@@ -1491,10 +1575,17 @@ void AS5600AngleSensor::sampleValuesFromAsync_(float* out, uint8_t max) {
     ? (uint32_t)(nowUs - snapshot.acquiredUs)
     : 0;
   const bool fresh = have && snapshot.seq != m_asyncLastLoggedSeq;
+#if !BODAQS_PRODUCTION_RECORDING
   if (have) m_asyncLastLoggedSeq = snapshot.seq;
   I2CBusScheduler::recordRowUse(this, ageUs, fresh, have);
+#else
+  (void)ageUs;(void)fresh;
+#endif
 
   const int raw = have ? int(snapshot.raw) : 0;
+#if BODAQS_PRODUCTION_RECORDING
+  if(!have || !snapshot.have || !snapshot.readOk || snapshot.reused || nowUs<snapshot.acquiredUs || nowUs-snapshot.acquiredUs>std::max<uint64_t>(100000u,3000000u/asyncTargetRateHz())) { for(uint8_t i=0;i<max;++i) out[i]=NAN;return; }
+#endif
   const float primary = have ? primaryFromRaw_(raw) : NAN;
 
   uint8_t w = 0;
@@ -1531,7 +1622,11 @@ void AS5600AngleSensor::sampleValuesFromAsync_(float* out, uint8_t max) {
 void AS5600AngleSensor::sampleValues(float* out, uint8_t max) {
   if (!out || max == 0 || m_muted) return;
 
+#if BODAQS_PRODUCTION_RECORDING
+  {
+#else
   if (m_asyncLoggingActive) {
+#endif
     sampleValuesFromAsync_(out, max);
     return;
   }
@@ -1782,6 +1877,9 @@ bool AS5600AngleSensor::describeRuntimeDiagnostics(SensorRuntimeDiagnostics& out
     (out.rawReadFailures > 0 || !m_lastReadOk)
       ? m_lastRawRuntimeFailure
       : SensorRuntimeFailure{};
+#if BODAQS_PRODUCTION_RECORDING
+  fillRotaryDiagnostics_(m_countStream,asyncTargetRateHz(),out);
+#else
   const BdqV2StreamQueueStats streamStats = m_bdqV2Queue.stats();
   out.hasBdqV2Stream = true;
   out.bdqV2RecordsEnqueued = streamStats.recordsEnqueued;
@@ -1798,6 +1896,7 @@ bool AS5600AngleSensor::describeRuntimeDiagnostics(SensorRuntimeDiagnostics& out
           ? UINT16_MAX
           : m_bdqV2Queue.pendingRecords());
   out.bdqV2NominalRateHz = asyncTargetRateHz();
+#endif
   return true;
 }
 
@@ -1811,7 +1910,9 @@ void AS5600AngleSensor::setOutputConfig(const OutputConfig& cfg) {
 }
 
 bool AS5600AngleSensor::beginCalibration(CalMode mode) {
-  if (mode != CalMode::ZERO) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
+  if (mode != CalMode::ZERO || m_calibrationEpoch==UINT32_MAX) return false;
+  ++m_calibrationEpoch;
   cal_ = CalState{};
   cal_.mode = mode;
   cal_.phase = CalPhase::ACTIVE;
@@ -1822,7 +1923,8 @@ bool AS5600AngleSensor::beginCalibration(CalMode mode) {
 }
 
 bool AS5600AngleSensor::updateCalibration(int32_t latestCounts) {
-  if (cal_.phase != CalPhase::ACTIVE || cal_.mode != CalMode::ZERO) return false;
+  if(!ConfigManager::calibrationOperationMutable(name())) return false;
+  if (cal_.phase != CalPhase::ACTIVE || cal_.mode != CalMode::ZERO || latestCounts==INT32_MIN || latestCounts==INT32_MAX) return false;
   ++cal_.samples;
   if (cal_.samples == 1) {
     cal_.first_counts = latestCounts;
@@ -1833,56 +1935,75 @@ bool AS5600AngleSensor::updateCalibration(int32_t latestCounts) {
 }
 
 bool AS5600AngleSensor::finishCalibration(bool persist) {
-  if (cal_.phase != CalPhase::ACTIVE) return false;
-
-  if (cal_.mode == CalMode::ZERO) {
-    const bool haveZero = (cal_.first_counts != INT32_MAX);
-    const bool haveDirection = (cal_.second_counts != INT32_MIN);
-    const int32_t zero = haveZero ? cal_.first_counts : currentRawCounts();
-    m_zeroCount = normalizeCount_(zero);
-
-    if (haveDirection) {
-      const int32_t delta = cal_.second_counts - zero;
-      const int32_t absDelta = (delta < 0) ? -delta : delta;
-      if (absDelta < kDirectionMinDeltaCounts) {
-        cal_.phase = CalPhase::COMPLETE;
-        cal_.mode = CalMode::NONE;
-        return false;
-      }
-      m_directionSign = (delta < 0) ? -1 : 1;
-    }
-
-    if (persist) {
-      ConfigManager::saveSensorParamByName(name(), "zero_count", String(m_zeroCount));
-      ConfigManager::saveSensorParamByName(name(), "direction", String(directionName_(m_directionSign)));
-    }
-  } else {
-    cal_.phase = CalPhase::COMPLETE;
-    cal_.mode = CalMode::NONE;
-    return false;
+  if(!ConfigManager::calibrationOperationMutable(name()))return false;
+  if(!persist) {cal_=CalState{};return true;}
+  if(cal_.phase!=CalPhase::ACTIVE || cal_.mode!=CalMode::ZERO)return false;
+  const int32_t zero=cal_.first_counts!=INT32_MAX?cal_.first_counts:currentRawCounts();
+  if(zero==INT32_MIN || zero==INT32_MAX) return false;
+  const int32_t nextZero=normalizeCount_(zero);
+  int8_t nextDirection=m_directionSign;
+  if(cal_.second_counts!=INT32_MIN) {
+    const int64_t delta=int64_t(cal_.second_counts)-zero;
+    const int64_t magnitude=delta<0?-delta:delta;
+    if(magnitude<kDirectionMinDeltaCounts) return false;
+    nextDirection=delta<0?-1:1;
   }
-
-  cal_.phase = CalPhase::COMPLETE;
-  cal_.mode = CalMode::NONE;
+  if(persist) {
+    const char* keys[]={"zero_count","direction"};
+    const String values[]={String(nextZero),String(directionName_(nextDirection))};
+    if(!ConfigManager::saveSensorParamsByName(name(),keys,values,2)) return false;
+  }
+  // Failed persistence leaves the previous anchors and active calibration intact.
+  m_zeroCount=nextZero;m_directionSign=nextDirection;
+  cal_.phase=CalPhase::COMPLETE;cal_.mode=CalMode::NONE;
   return true;
 }
 
 int32_t AS5600AngleSensor::currentRawCounts() const {
+  const auto index=ConfigManager::findSensorByName(name());
+  if(index>=0 && CalibrationActivity::owns(index)) {
+    const int raw=readRawAngleOnce_();if(!m_lastReadOk || m_lastReadReused)return INT32_MIN;
+    return cal_.phase==CalPhase::ACTIVE && cal_.mode==CalMode::ZERO?calibrationCountsFromRaw_(raw):raw;
+  }
+#if BODAQS_PRODUCTION_RECORDING
+  AsyncSnapshot snapshot;
+  if(!copyAsyncSnapshot_(snapshot) || !snapshot.have || !snapshot.readOk || snapshot.reused) return INT32_MIN;
+  const uint64_t now=static_cast<uint64_t>(esp_timer_get_time());
+  if(now<snapshot.acquiredUs || now-snapshot.acquiredUs>std::max<uint64_t>(100000u,3000000u/asyncTargetRateHz())) return INT32_MIN;
+  if(cal_.phase==CalPhase::ACTIVE && cal_.mode==CalMode::ZERO) {
+    if(snapshot.calibrationEpoch!=m_calibrationEpoch) return INT32_MIN;
+    return snapshot.calibrationCounts;
+  }
+  return snapshot.raw;
+#else
   const int raw = readRawAngleOnce_();
   if (cal_.phase == CalPhase::ACTIVE && cal_.mode == CalMode::ZERO) {
     return calibrationCountsFromRaw_(raw);
   }
   return raw;
+#endif
 }
 
 bool AS5600AngleSensor::readPreviewValue(OutputMode mode, float& value, char* unit, size_t unitCap) {
+#if BODAQS_PRODUCTION_RECORDING
+  if(mode==OutputMode::RAW) {
+    const auto counts=currentRawCounts();if(counts==INT32_MIN) return false;
+    value=static_cast<float>(counts);copyField_(unit,unitCap,"counts");return true;
+  }
+#else
   if (mode == OutputMode::RAW) return Sensor::readPreviewValue(mode, value, unit, unitCap);
+#endif
   if (mode != OutputMode::LINEAR || m_mode != OutputMode::LINEAR || m_muted) return false;
 
   float primary = 0.0f;
   int raw = 0;
+#if BODAQS_PRODUCTION_RECORDING
+  sampleValuesFromAsync_(&primary,1);
+#else
   sample(primary, raw);
+#endif
   (void)raw;
+  if(!isfinite(primary)) return false;
   value = primary;
   copyField_(unit, unitCap, m_outputUnitsLabel[0] ? m_outputUnitsLabel : "deg");
   return true;
@@ -1935,11 +2056,13 @@ const ParamDef* AS5600AngleSensor::paramDefs(size_t& count) {
   return defs;
 }
 
-Sensor* AS5600AngleSensor::create(const char* instanceName, const ParamPack& params, bool mutedDefault) {
+Sensor* AS5600AngleSensor::create(const char* instanceName, const ParamPack& params, bool mutedDefault, SensorCreationFailure* failure) {
+  if (failure) *failure = SensorCreationFailure::None;
   Params p;
   loadParamsFromPack_(p, instanceName, params);
 
-  auto* obj = new AS5600AngleSensor(p);
+  auto* obj = new(std::nothrow) AS5600AngleSensor(p);
+  if (!obj) { if (failure) *failure = SensorCreationFailure::Allocation; return nullptr; }
   obj->setMuted(mutedDefault);
   return obj;
 }
@@ -1953,3 +2076,61 @@ static bool _reg_as5600_angle_i2c =
     &AS5600AngleSensor::create,
     CAL_ZERO
   );
+
+bool AS5600AngleSensor::validateLoggingStart(const LoggerConfig&,uint16_t,char* error,size_t capacity) const {
+#if BODAQS_PRODUCTION_RECORDING
+  if(!m_runtimeDiagnostics.initialProbeOk || !m_lastReadOk) {
+    if(error && capacity) snprintf(error,capacity,"rotary sensor is not ready");
+    return false;
+  }
+#else
+  (void)error;(void)capacity;
+#endif
+  return true;
+}
+bool AS5600AngleSensor::startLoggingSession(char* error,size_t capacity) {
+#if BODAQS_PRODUCTION_RECORDING
+  if(m_recordingOwned || m_countStream.pendingRecords()) {
+    if(error && capacity) snprintf(error,capacity,"rotary recording still owned");
+    return false;
+  }
+  const int size=snprintf(m_countProvenance,sizeof m_countProvenance,
+    "\"sensor_family\":\"as5600\",\"counts_per_turn\":4096,"
+    "\"zero_count\":%ld,\"direction_sign\":%d,\"zero_provenance\":\"configured_not_physical_proof\","
+    "\"sequence_basis\":\"scheduled_acquisition_slots\","
+    "\"auxiliary_validity\":{\"raw_current\":1,\"angle_current\":2,\"diagnostics_available\":4,\"raw_reused\":8}",
+    long(m_zeroCount),int(m_directionSign));
+  if(size<0 || size_t(size)>=sizeof m_countProvenance) {
+    if(error && capacity) snprintf(error,capacity,"rotary provenance overflow");
+    return false;
+  }
+#else
+  (void)error;(void)capacity;
+#endif
+  onLoggingStart();
+#if BODAQS_PRODUCTION_RECORDING
+  // The preparation read is preview-only. Reserve and reset the native queue
+  // before scheduler activation, without claiming a preparation-time sample.
+  if(!m_countStream.begin()) {
+    onLoggingStop();m_recordingOwned=false;
+    if(error && capacity) snprintf(error,capacity,"rotary queue reservation failed");
+    return false;
+  }
+#endif
+  return true;
+}
+void AS5600AngleSensor::loop() {
+#if BODAQS_PRODUCTION_RECORDING
+  const uint32_t now=millis();
+  if(m_muted || m_recordingOwned || int32_t(now-m_nextIdleReadMs)<0) return;
+  m_nextIdleReadMs=now+20; (void)acquireAsyncSample_();
+#endif
+}
+void AS5600AngleSensor::asyncMissedServiceSlots(uint64_t skipped) {
+#if BODAQS_PRODUCTION_RECORDING
+  m_asyncNextSeq+=static_cast<uint32_t>(skipped);
+  if(skipped) m_countStream.markGap();
+#else
+  (void)skipped;
+#endif
+}

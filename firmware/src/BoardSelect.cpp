@@ -140,6 +140,14 @@ namespace board {
       LOGI("  cs%u pin=%d\n", (unsigned)i, (int)bp.spi.cs_pins[i]);
     }
 
+    LOGI_TAG("Board", "CAN-FD master: supported=%u spi=%u cs=%d irq=%d hz=%lu mode=%u\n",
+             (unsigned)bp.can_fd_master.supported,
+             (unsigned)bp.can_fd_master.spi_bus_index,
+             (int)bp.can_fd_master.cs_pin,
+             (int)bp.can_fd_master.irq_pin,
+             (unsigned long)bp.can_fd_master.spi_hz,
+             (unsigned)bp.can_fd_master.spi_mode);
+
     if (bp.rtc.type == RtcType::Auto) {
       LOGI_TAG("Board", "RTC: auto candidates=0x%02X/0x%02X bus=%u int=%d\n",
                (unsigned)RTC_RV3028_ADDRESS, (unsigned)RTC_ISL1208_ADDRESS,

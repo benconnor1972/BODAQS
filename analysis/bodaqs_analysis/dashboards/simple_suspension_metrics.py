@@ -8,6 +8,7 @@ import ipywidgets as W
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+from ..native_streams import is_native, consumer_frame
 from IPython.display import display
 
 from bodaqs_analysis.sensor_aliases import canonical_end
@@ -890,6 +891,9 @@ def _make_displacement_tile(
                     continue
                 norm_col = norm_by_session.get(session_key)
                 mm_col = mm_by_session.get(session_key)
+                if is_native(sess or {}) and (norm_col or mm_col):
+                    wanted=[column for column in (norm_col,mm_col) if column]
+                    df=consumer_frame(sess,wanted[0],wanted)
                 if show_engineering:
                     if mm_col:
                         vals = _extract_series(df, mm_col, include_inactive=False)
@@ -1073,7 +1077,7 @@ def _make_velocity_tile(
                 if not source:
                     continue
                 sess = base_loader(session_key)
-                df = (sess or {}).get("df")
+                df = consumer_frame(sess,source) if is_native(sess or {}) else (sess or {}).get("df")
                 if not isinstance(df, pd.DataFrame) or source not in df.columns:
                     continue
                 s = pd.to_numeric(df[source], errors="coerce")

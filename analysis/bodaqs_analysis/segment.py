@@ -80,6 +80,83 @@ class SegmentRequest:
 SegmentBundle = Dict[str, Any]
 
 
+def extract_session_segments(session: Mapping[str, Any], events: pd.DataFrame, *,
+                             schema=None, request=None) -> SegmentBundle:
+    """Extract from the event's source; keep the historical dataframe API intact."""
+    from .native_streams import is_native, consumer_frame, continuous_intervals, signal_frame
+    if not is_native(session):
+        return extract_segments(session["df"], events, meta=session["meta"], schema=schema, request=request)
+    from .native_events import _merge_bundles, _segment_inputs
+    from .signal_selectors import selector_matches_signal
+    req = request or SegmentRequest()
+    if req.output.pad == "edge":
+        raise ValueError("Native segments cannot extrapolate endpoint values; use nan or drop padding")
+    registry = session.get("meta", {}).get("signals", {})
+    parts = []
+    for _, event in _filter_events(events, req).iterrows():
+        source_key = str(event.get("source_stream") or "") + "::" + str(event.get("source_field") or "")
+        trigger = source_key if source_key in registry else str(event.get("signal_col") or "")
+        _, _, trigger_info = signal_frame(session, trigger)
+        block = next((value for value in (schema or {}).get("events", [])
+                      if str(value.get("id")) == str(event.get("schema_id"))), {})
+        columns = _segment_inputs(block, registry, trigger_info)
+        for role in req.roles or []:
+            selector = dict(role.prefer)
+            if trigger_info.get("end"):
+                selector.setdefault("end", trigger_info["end"])
+            columns.extend(key for key, info in registry.items() if selector_matches_signal(info, selector))
+        columns = list(dict.fromkeys([trigger, *columns]))
+        frame = consumer_frame(session, trigger, columns)
+        target_time = float(event["trigger_time_s"])
+        source_index = event.get("trigger_idx")
+        runs = continuous_intervals(frame, [trigger])
+        chosen = [run for run in runs if frame.time_s.iloc[run[0]] <= target_time <= frame.time_s.iloc[run[-1]]
+                  and (pd.isna(source_index) or int(source_index) in run)]
+        if len(chosen) != 1:
+            raise ValueError("Event has insufficient or ambiguous source continuity")
+        run = chosen[0]
+        local_event = pd.DataFrame([event]).reset_index(drop=True)
+        positions = {int(value): index for index, value in enumerate(run)}
+        for column in local_event:
+            if column.endswith("_idx"):
+                local_event[column] = local_event[column].map(lambda value: positions.get(int(value), np.nan) if pd.notna(value) else np.nan)
+        local_meta = {**session["meta"], "signals": {key: registry[key] for key in columns}}
+        bundle = extract_segments(frame.iloc[run].reset_index(drop=True), local_event,
+            meta=local_meta, schema=schema, request=req)
+        bundle["events"] = pd.DataFrame([event]).reset_index(drop=True)
+        bundle["spec"]["alignment"] = frame.attrs["alignment"]
+        bundle["spec"]["source_stream"] = trigger_info["stream"]
+        enforce_segment_coverage(bundle)
+        parts.append(bundle)
+    if not parts:
+        return {"data": {}, "events": events.iloc[:0].copy(), "segments": pd.DataFrame(), "spec": {}}
+    return _merge_bundles(parts)
+
+
+def enforce_segment_coverage(bundle: SegmentBundle) -> None:
+    """Remove incomplete native rows from data arrays and retain their QC reason.
+
+    SegmentBundle arrays contain valid segments only, in segment-table order.
+    Keep that contract when coverage validation rejects a materialized segment.
+    """
+    segments = bundle["segments"]
+    valid_rows = np.flatnonzero(segments.valid.to_numpy(dtype=bool))
+    incomplete = np.zeros(len(valid_rows), dtype=bool)
+    for role, values in bundle["data"].items():
+        if role in {"time_s", "t_rel_s"}:
+            continue
+        if len(values) != len(valid_rows):
+            raise ValueError("Segment arrays do not match their valid segment rows")
+        incomplete |= np.array([not np.isfinite(np.asarray(row, dtype=float)).all() for row in values], dtype=bool)
+    if incomplete.any():
+        rows = segments.index[valid_rows[incomplete]]
+        segments.loc[rows, "valid"] = False
+        segments.loc[rows, "reason"] = "insufficient_source_coverage"
+        for role, values in bundle["data"].items():
+            bundle["data"][role] = values[~incomplete]
+    bundle["qc"] = _qc_summary(segments)
+
+
 def extract_segments(
     df: pd.DataFrame,
     events: pd.DataFrame,

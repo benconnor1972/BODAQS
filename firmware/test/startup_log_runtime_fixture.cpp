@@ -30,6 +30,7 @@ std::map<std::string, std::string> files;
 std::set<std::string> directories;
 unsigned reads = 0, writes = 0;
 bool shortWrite = false, openFailure = false, renameFailure = false;
+bool persistenceFailure = false, readFailure = false;
 bool allocationFailure = false;
 unsigned allocated = 0, released = 0;
 char* allocatedPointer = nullptr;
@@ -45,11 +46,13 @@ constexpr int CARD_NONE = 0;
 struct File {
   std::string path;
   bool valid = false;
+  size_t position = 0;
   operator bool() const { return valid; }
   int read(uint8_t* target, size_t count) {
     ++reads;
-    count = std::min(count, files[path].size());
-    memcpy(target, files[path].data(), count); return int(count);
+    if (readFailure) return 0;
+    count = std::min(count, files[path].size() - position);
+    memcpy(target, files[path].data() + position, count); position += count; return int(count);
   }
   size_t write(const uint8_t* data, size_t count) {
     ++writes; if (shortWrite && count) --count;
@@ -57,6 +60,8 @@ struct File {
   }
   void close() {}
   void flush() {}
+  bool closeChecked() { close(); return !persistenceFailure; }
+  size_t size() const { return files[path].size(); }
 };
 struct Filesystem {
   int card = 1;
@@ -74,8 +79,13 @@ struct Filesystem {
     if (strcmp(mode, FILE_WRITE) == 0) { files[path] = ""; return {path, true}; }
     return {path, files.count(path) != 0};
   }
+  File openChecked(const char* path, const char* mode) { return open(path, mode); }
+  File open(const char* path) { return open(path, FILE_READ); }
+  explicit operator bool() const { return card != CARD_NONE; }
+  bool healthy() const { return true; }
+  Filesystem& beginTransaction() { return *this; }
 } SD_MMC;
-namespace StorageFilesystem { auto& card() { return SD_MMC; } }
+namespace StorageFilesystem { using Transaction=Filesystem; auto& card() { return SD_MMC; } }
 namespace LoggingManager { bool running = false; bool isRunning() { return running; } }
 namespace I2CBusScheduler { bool running = false; bool isRunning() { return running; } }
 bool s_sdMounted = true;
@@ -155,6 +165,13 @@ int main() {
   check(!StorageManager_saveStartupReport("new\n", path, sizeof(path)), "final rename failure reported");
   check(files["/startup/boot-08.txt"] == previous && files.size() == 32, "rename failure restores previous report from backup");
   renameFailure = false;
+  persistenceFailure = true;
+  check(!StorageManager_saveStartupReport("new\n", path, sizeof(path)), "flush/sync/close failure cannot report a saved path");
+  check(files["/startup/boot-08.txt"] == previous, "persistence failure preserves previous report");
+  persistenceFailure = false; readFailure = true;
+  check(!StorageManager_saveTextFile("/startup/boot-08.txt", "new\n"), "read-back failure prevents replacement");
+  check(files["/startup/boot-08.txt"] == previous, "read-back failure preserves committed content");
+  readFailure = false;
   check(StorageManager_saveStartupReport("retry\n", path, sizeof(path)) &&
         files[path].find("sequence=41\n") != std::string::npos, "failed save does not advance sequence");
 

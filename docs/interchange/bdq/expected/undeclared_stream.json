@@ -1,0 +1,10 @@
+{
+  "errors": [
+    "undeclared_stream"
+  ],
+  "streams": {
+    "primary": {
+      "records": []
+    }
+  }
+}
