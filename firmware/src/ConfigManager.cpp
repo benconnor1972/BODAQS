@@ -22,6 +22,7 @@
 #if defined(BODAQS_ESP32S3_MINI_N4R2)
 #include <esp_heap_caps.h>
 #endif
+#include "ConfigLine.h"
 #include "SensorParams.h"
 #include "SensorTypes.h"
 #include "Rates.h"
@@ -1281,9 +1282,8 @@ void ConfigManager::setWifiMode(WiFiMode mode, bool persist) {
 
 bool ConfigManager::parseLine(char* line, LoggerConfig& cfg) {
   if (!paramStoresReady_()) return false;
-  // strip comments (# ...)
-  char* hash = strchr(line, '#');
-  if (hash) *hash = '\0';
+  // strip comments: '#' at line start or after a space/tab (see ConfigLine.h)
+  stripConfigComment(line);
   trimInPlace(line);
   if (!*line) return true; // blank/comment
 
