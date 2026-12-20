@@ -794,6 +794,7 @@ namespace {
     }
     UI::toastModal("Saved", 1500, 1);
     deferUiFor(1500);
+    s_swallowEnterRelease = true;   // the saving press must not also open a sensor on the list
     // The sensors are being rebuilt with the new value (a profile configuration
     // finishes that over the next few loop passes), so go back to the list
     // rather than reopening a calibration on the detail screen straight away.
@@ -1582,7 +1583,7 @@ namespace {
       case State::CalibDetail: {
         if(isCanImu_(s_calSel)){activateCanOrientation_();drawCalibDetail_();return true;}
         if(LoggingManager::recordingOrHandoffBusy() || ConfigManager::migrationPending()) {
-          UI::toastModal("Configuration locked",1500,1);return true;
+          UI::toastModal("Configuration locked",1500,1);deferUiFor(1500);return true;
         }
         Sensor* s = SensorManager::getConfiguredSensor(s_calSel);
         if (!s) {
@@ -1634,7 +1635,7 @@ namespace {
             if (s_calOptSel == 0) {
               if (s->beginCalibration(CalMode::RANGE)) {
                 s_rangeCap.reset();
-                if(!s_rangeCap.captureStart(s,100)) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
+                if(!s_rangeCap.captureStart(s,100)) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);deferUiFor(2000);return true;}
                 s->updateCalibration(s_rangeCap.start);
                 showCalibrationCaptureToast_("Extended captured", s_rangeCap.start);
                 deferUiFor(2000);
@@ -1664,7 +1665,7 @@ namespace {
               }
 
               const int32_t avg = sampleAverageCounts(s, 100);
-              if(avg==INT32_MIN) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
+              if(avg==INT32_MIN) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);deferUiFor(2000);return true;}
               s->updateCalibration(avg);
               s_zeroCapturedCounts = avg;
               showCalibrationCaptureToast_("Zero captured", avg);
@@ -1686,7 +1687,7 @@ namespace {
 
           case CalUiPhase::RangeActive:
             if (s_calOptSel == 0) {
-              if(!s_rangeCap.captureFinish(s,100)) {UI::toastModal("No valid calibration counts",2000,1);return true;}
+              if(!s_rangeCap.captureFinish(s,100)) {UI::toastModal("No valid calibration counts",2000,1);deferUiFor(2000);return true;}
               s->updateCalibration(s_rangeCap.finish);
               showCalibrationCaptureToast_("Compressed captured", s_rangeCap.finish);
               deferUiFor(2000);
@@ -1706,7 +1707,7 @@ namespace {
           case CalUiPhase::ZeroDirectionActive:
             if (s_calOptSel == 0) {
               const int32_t avg = sampleAverageCounts(s, 100);
-              if(avg==INT32_MIN) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
+              if(avg==INT32_MIN) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);deferUiFor(2000);return true;}
               s->updateCalibration(avg);
               showCalibrationCaptureToast_("Move captured", avg);
               deferUiFor(2000);
