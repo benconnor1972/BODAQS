@@ -40,6 +40,7 @@ int runBdqV2WriterTests();
 
 // Defined in test_rates.cpp
 int runRateTests();
+int runMenuNumberTests();
 int runBoardProfileTests();
 int runCanMasterProtocolTests();
 int runAdcReadyWaitTests();
@@ -342,6 +343,9 @@ int main() {
     tests_failed += runI2CTransferPriorityTests();
     tests_failed += runSensorArchitectureTests();
     tests_failed += runI2CStartupTests();
+
+    printf("\nRunning menu number tests...\n\n");
+    tests_failed += runMenuNumberTests();
 
     printf("\n%d passed, %d failed\n", tests_passed, tests_failed);
     return tests_failed > 0 ? 1 : 0;
