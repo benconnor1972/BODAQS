@@ -22,7 +22,6 @@
 #if defined(BODAQS_ESP32S3_MINI_N4R2)
 #include <esp_heap_caps.h>
 #endif
-#include "ConfigLine.h"
 #include "SensorParams.h"
 #include "SensorTypes.h"
 #include "Rates.h"

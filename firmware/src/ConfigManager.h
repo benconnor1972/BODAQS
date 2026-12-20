@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "SensorTypes.h"   // owns SensorType + SensorSpec
 #include "Calibration.h"
+#include "ConfigLine.h"   // stripConfigComment(): used by ConfigManager::parseLine
 
 // ----------------- Modes & global config -----------------
 
