@@ -32,6 +32,7 @@
 #include "RTCManager.h"
 #include "BoardSelect.h"
 
+#include "MenuNumber.h"
 #include <esp_system.h>   // esp_restart()
 #include <math.h>
 
@@ -52,6 +53,9 @@ static const char* stateName(MenuSystem::State s) {
     case MenuSystem::State::UploadStatus: return "UploadStatus";
     case MenuSystem::State::CalibSensors:return "CalibSensors";
     case MenuSystem::State::CalibDetail: return "CalibDetail";
+    case MenuSystem::State::BikeSensors: return "BikeSensors";
+    case MenuSystem::State::PotLengthPicker: return "PotLengthPicker";
+    case MenuSystem::State::NumberEntry: return "NumberEntry";
     case MenuSystem::State::SagHelper:   return "SagHelper";
     case MenuSystem::State::Health:      return "Health";
     case MenuSystem::State::About:       return "About";
@@ -85,7 +89,8 @@ namespace {
     WebServerToggle = 0,
     UploadMode,
     Profiles,
-    Calibration,
+    Calibration,   // shown as "Sensor setup"
+    BikeSetup,
     SagHelper,
     Sleep,
     Settings,
@@ -94,7 +99,7 @@ namespace {
   static bool showSleep_() {
     return board::gBoard && board::gBoard->supports_user_sleep;
   }
-  static inline uint8_t mainItemCount_() { return showSleep_() ? 8 : 7; }
+  static inline uint8_t mainItemCount_() { return showSleep_() ? 9 : 8; }
   static MainItem mainItemAt_(uint8_t index) {
     if (!showSleep_() && index >= static_cast<uint8_t>(MainItem::Sleep)) ++index;
     return static_cast<MainItem>(index);
@@ -148,9 +153,11 @@ namespace {
 
   // ---- Calibration UI state (per detail screen) ----
   enum class CalUiPhase : uint8_t {
-    Idle,          // shows: Zero / Start RANGE (Enter/Right inert)
-    RangeActive,   // shows: Finish RANGE / Cancel (Enter/Right inert)
-    ZeroDirectionActive, // shows: Capture +move / Cancel
+    Idle,          // shows the row actions for this sensor (see buildRowActions_)
+    RangePromptExtended, // shows: Capture extended / Cancel (no capture taken yet)
+    RangeActive,   // shows: Capture compressed / Cancel
+    ZeroPrompt,    // shows: Capture zero / Cancel (no capture taken yet)
+    ZeroDirectionActive, // shows: Compress, capture / Cancel
     ZeroCaptured,  // shows: Save / Cancel (Enter/Right act)
     RangeFinished, // shows: Save / Cancel (Enter/Right act)
     OrientationPlane,
@@ -167,6 +174,28 @@ namespace {
   static constexpr uint8_t CAL_SENSOR_VISIBLE_ROWS = 5;
   static uint8_t    s_calOptSel  = 0;              // selected row within screen
   static CalUiPhase s_calUiPhase = CalUiPhase::Idle;
+
+  // ---- Sensor setup / Bike setup ----
+  // Sensor setup = the sensor's own numbers (range end stops, pot length).
+  // Bike setup   = numbers about the bike (travel or stroke, zero position).
+  enum class RowAct : uint8_t { None, Zero, Range, PotLength, Travel, Orientation };
+  static RowAct   s_rowAct[4];
+  static uint8_t  s_rowActCount = 0;
+  static bool     s_calFromBike = false;            // detail screen opened from Bike setup
+  static uint8_t  s_bikeSel = 0;
+  static uint8_t  s_bikeTop = 0;
+  static uint8_t  s_bikeList[MAX_SENSORS];
+  static uint8_t  s_bikeCount = 0;
+  static int32_t  s_zeroCapturedCounts = 0;         // shown on the zero save screen
+  enum class NumKind : uint8_t { PotLength, Travel };
+  static NumKind  s_numKind = NumKind::PotLength;
+  static float    s_numValue = 0.0f;
+  static bool     s_numRear = false;
+  static uint8_t  s_numSensor = 0;
+  static uint8_t  s_potSel = 0;
+  static uint8_t  s_potTop = 0;
+  static float    s_potSaved = 0.0f;
+  static constexpr uint8_t POT_VISIBLE_ROWS = 5;
   static ImuInstallationPlane s_orientationPlane = ImuInstallationPlane::XZ;
   static int8_t s_orientationNormalSign = 1;
   static ImuOrientationCalibration s_orientationPending;
@@ -225,6 +254,10 @@ namespace {
   static bool isCanImu_(uint8_t index);
   static void drawCalibSensors_();
   static void drawCalibDetail_();
+  static void drawBikeSensors_();
+  static void drawPotLengthPicker_();
+  static void drawNumberEntry_();
+  static void backToList_();
   static void drawSagHelper_();
   static void toggleSagFreeze_();
   static void drawHealth_();
@@ -264,7 +297,9 @@ namespace {
       case MainItem::Profiles:
         return String("Profile: ")+ConfigManager::get().recordingProfileName;
       case MainItem::Calibration:
-        return "Calibration";
+        return "Sensor setup";
+      case MainItem::BikeSetup:
+        return "Bike setup";
       case MainItem::SagHelper:
         return "Sag helper";
       case MainItem::Sleep:
@@ -462,8 +497,27 @@ namespace {
         s_state      = State::CalibSensors;
         s_calSel     = 0;
         s_calTop     = 0;
+        s_calFromBike = false;
         s_calUiPhase = CalUiPhase::Idle;
         drawCalibSensors_();
+        break;
+      }
+
+      case MainItem::BikeSetup: {
+        s_swallowEnterRelease = true;
+        guardEnterRight();
+        if (LoggingManager::configurationLocked()) {
+          UI::toastModal("Stop log first", 1500, 1);
+          deferUiFor(1500);
+          drawMain_();
+          break;
+        }
+        s_state       = State::BikeSensors;
+        s_bikeSel     = 0;
+        s_bikeTop     = 0;
+        s_calFromBike = true;
+        s_calUiPhase  = CalUiPhase::Idle;
+        drawBikeSensors_();
         break;
       }
 
@@ -515,6 +569,310 @@ namespace {
     UI::toastModal(String(label) + "\n" + String(countLine), 2000, 1);
   }
 
+  // ---- Sensor setup / Bike setup helpers ----
+  // Sensors are looked up by their configuration slot (getConfiguredSensor),
+  // so a sensor that failed to start leaves a hole instead of shifting others.
+  static bool isSuspensionSensor_(Sensor* s) {
+    SensorColumnDescriptor d;
+    if (!s || !s->describeColumn(0, d)) return false;
+    return strcasecmp(d.domain, "suspension") == 0;
+  }
+
+  // "front", "rear" or "" as set on the sensor.
+  static String sensorEnd_(Sensor* s) {
+    SensorColumnDescriptor d;
+    if (!s || !s->describeColumn(0, d)) return String("");
+    return String(d.end);
+  }
+
+  // Pots and string pots measure in mm. Angle sensors do not, so they get no
+  // pot length and no Travel/Stroke screen (installed_range is in their units).
+  static bool sensorIsLinearType_(uint8_t idx) {
+    SensorSpec sp;
+    if (!ConfigManager::getSensorSpec(idx, sp)) return false;
+    return sp.type == SensorType::AnalogPot ||
+           sp.type == SensorType::AS5600StringPotAnalog ||
+           sp.type == SensorType::AS5600StringPotI2C;
+  }
+
+  // Saved value of one sensor setting (0 when not saved).
+  static float savedParamFloat_(uint8_t idx, const char* key) {
+    SensorSpec sp;
+    double d = 0.0;
+    if (ConfigManager::getSensorSpec(idx, sp) && sp.params.getFloat(key, d)) return (float)d;
+    return 0.0f;
+  }
+
+  // Which rows a sensor offers: Sensor setup (bike == false) or Bike setup.
+  static void buildRowActions_(uint8_t idx, bool bike) {
+    s_rowActCount = 0;
+    if (!bike && isCanImu_(idx)) {   // CAN IMU: orientation only (its own screens)
+      s_rowAct[s_rowActCount++] = RowAct::Orientation;
+      return;
+    }
+    Sensor* s = SensorManager::getConfiguredSensor(idx);
+    if (!s) return;
+    const CalModeMask mask = s->allowedCalMask();
+    if (bike) {
+      if (isSuspensionSensor_(s) && sensorIsLinearType_(idx)) s_rowAct[s_rowActCount++] = RowAct::Travel;
+      if (mask & CAL_ZERO)         s_rowAct[s_rowActCount++] = RowAct::Zero;
+    } else {
+      // A sensor that is not a suspension sensor never appears in Bike setup,
+      // so its zero stays reachable here (as in the old Calibration menu).
+      if ((mask & CAL_ZERO) && !isSuspensionSensor_(s)) s_rowAct[s_rowActCount++] = RowAct::Zero;
+      if (mask & CAL_RANGE)        s_rowAct[s_rowActCount++] = RowAct::Range;
+      // Only offer Pot length when its saved value fits the picker (20..400 mm,
+      // or not set). A string pot of 600 mm, or the "1 = normalised" setting,
+      // is left alone so this screen cannot overwrite it.
+      const float savedLen = savedParamFloat_(idx, "sensor_full_travel_mm");
+      const bool lenFits = (savedLen == 0.0f) ||
+                           (savedLen >= MenuNumber::kPotLengthMinMm && savedLen <= MenuNumber::kPotLengthMaxMm);
+      if (sensorIsLinearType_(idx) && lenFits) s_rowAct[s_rowActCount++] = RowAct::PotLength;
+      if (s->supportsImuOrientationCalibration()) s_rowAct[s_rowActCount++] = RowAct::Orientation;
+    }
+  }
+
+  static String rowLabel_(RowAct act, uint8_t idx) {
+    char buf[24];
+    switch (act) {
+      case RowAct::Zero:        return "Set zero";
+      case RowAct::Range:       return "Sensor range";
+      case RowAct::Orientation: return "Set orientation";
+      case RowAct::PotLength: {
+        const float mm = savedParamFloat_(idx, "sensor_full_travel_mm");
+        if (!(mm > 0.0f)) return "Pot length: not set";
+        MenuNumber::formatMm(buf, sizeof(buf), mm, false);
+        return String("Pot length: ") + buf;
+      }
+      case RowAct::Travel: {
+        const bool rear = sensorEnd_(SensorManager::getConfiguredSensor(idx)).equalsIgnoreCase("rear");
+        const float mm = savedParamFloat_(idx, "installed_range");
+        if (!(mm > 0.0f)) return rear ? "Stroke: not set" : "Travel: not set";
+        MenuNumber::formatMm(buf, sizeof(buf), mm, rear);
+        return String(rear ? "Stroke: " : "Travel: ") + buf;
+      }
+      default: return "?";
+    }
+  }
+
+  // Suspension sensors, in sensor order, for the Bike setup list.
+  static void buildBikeList_() {
+    s_bikeCount = 0;
+    const uint8_t n = ConfigManager::sensorCount();
+    for (uint8_t i = 0; i < n && s_bikeCount < MAX_SENSORS; ++i) {
+      if (isSuspensionSensor_(SensorManager::getConfiguredSensor(i))) s_bikeList[s_bikeCount++] = i;
+    }
+    if (s_bikeCount == 0) { s_bikeSel = 0; s_bikeTop = 0; }
+    else if (s_bikeSel >= s_bikeCount) s_bikeSel = (uint8_t)(s_bikeCount - 1);
+  }
+
+  static String clip21_(String t) {
+    if (t.length() > 21) t = t.substring(0, 21);
+    return t;
+  }
+
+  // "Front: fork_pot", "Rear: shock_pot", or just the name.
+  static String bikeSensorLabel_(uint8_t idx) {
+    SensorSpec sp;
+    String name = ConfigManager::getSensorSpec(idx, sp) ? String(sp.name) : String("?");
+    const String end = sensorEnd_(SensorManager::getConfiguredSensor(idx));
+    if (end.equalsIgnoreCase("front")) return String("Front: ") + name;
+    if (end.equalsIgnoreCase("rear"))  return String("Rear: ") + name;
+    return name;
+  }
+
+  // Leave a detail screen for the list it was opened from. Drawing either list
+  // ends the open temporary calibration (see drawCalibSensors_/drawBikeSensors_).
+  static void backToList_() {
+    s_calUiPhase = CalUiPhase::Idle;
+    s_calOptSel  = 0;
+    s_lastRangeTrackMs = 0;
+    s_orientationPending = ImuOrientationCalibration{};
+    if (s_calFromBike) {
+      s_state = State::BikeSensors;
+      drawBikeSensors_();
+    } else {
+      s_state = State::CalibSensors;
+      drawCalibSensors_();
+    }
+  }
+
+  // The number screens save a setting, and setting saves are refused while a
+  // temporary calibration owns the configuration. Close it before they open.
+  static bool closeCalibrationForNumberScreen_() {
+    if (SensorManager::endTemporaryCalibration()) return true;
+    UI::toastModal("Calibration cleanup pending", 1500, 1);
+    deferUiFor(1500);
+    return false;
+  }
+
+  // Back from a number screen to the sensor's detail screen: open the
+  // temporary calibration again (the detail screen's captures need it).
+  static void reopenCalibDetail_() {
+    char error[128];
+    if (!SensorManager::beginTemporaryCalibration(s_calSel, error, sizeof error)) {
+      UI::toastModal(error, 2000, 1);
+      deferUiFor(2000);
+      backToList_();
+      return;
+    }
+    s_calUiPhase = CalUiPhase::Idle;
+    s_calOptSel  = 0;
+    s_state      = State::CalibDetail;
+    guardEnterRight();
+    drawCalibDetail_();
+  }
+
+  static void enterPotLengthPicker_() {
+    if (!closeCalibrationForNumberScreen_()) return;
+    s_potSaved = savedParamFloat_(s_calSel, "sensor_full_travel_mm");
+    s_potSel = MenuNumber::nearestPotLengthIndex(s_potSaved);
+    // Start with the nearest size in the middle of the window when possible.
+    s_potTop = (s_potSel >= 2) ? (uint8_t)(s_potSel - 2) : 0;
+    const uint8_t maxTop = (uint8_t)(MenuNumber::kPotLengthCount - POT_VISIBLE_ROWS);
+    if (s_potTop > maxTop) s_potTop = maxTop;
+    s_swallowEnterRelease = true;
+    guardEnterRight();
+    s_state = State::PotLengthPicker;
+    drawPotLengthPicker_();
+  }
+
+  static void enterTravelEntry_() {
+    if (!closeCalibrationForNumberScreen_()) return;
+    s_numRear   = sensorEnd_(SensorManager::getConfiguredSensor(s_calSel)).equalsIgnoreCase("rear");
+    s_numKind   = NumKind::Travel;
+    s_numSensor = s_calSel;
+    s_numValue  = MenuNumber::startingTravelMm(savedParamFloat_(s_calSel, "installed_range"), s_numRear);
+    s_swallowEnterRelease = true;
+    guardEnterRight();
+    s_state = State::NumberEntry;
+    drawNumberEntry_();
+  }
+
+  // Saves one sensor setting through the same route as the web sensor page,
+  // which saves it and then rebuilds the running sensors so it takes effect
+  // without a restart: a recording-profile configuration goes through the
+  // profile service (shared installation parameter); an older flat-file
+  // configuration through SensorConfigEdit (as SensorManager::setMuted does).
+  static bool saveSensorSetting_(uint8_t idx, const char* key, float mm) {
+    char value[16];
+    snprintf(value, sizeof(value), "%.1f", (double)mm);
+    if (ConfigManager::usesProfileDocument()) {
+      if (idx >= ConfigManager::sensorCount()) return false;
+      const SensorConfigMetadata* metadata = ConfigManager::get().sensors[idx].metadata;
+      if (!metadata || !metadata->stableId.length()) return false;
+      char object[96];
+      snprintf(object, sizeof(object), "{\"parameters\":{\"%s\":\"%s\"}}", key, value);
+      RecordingProfiles::ProfileMutation mutation;
+      mutation.change = RecordingProfiles::ProfileChange::UpsertInstallation;
+      snprintf(mutation.sensorId, sizeof(mutation.sensorId), "%s", metadata->stableId.c_str());
+      mutation.objectJson = object;
+      RecordingProfiles::CommitResult result;
+      return RecordingProfiles::changeProfile(mutation, RecordingProfiles::currentRevision(), result);
+    }
+    if (!ConfigManager::configurationMutable()) return false;
+    SensorConfigEdit edit;
+    LoggerConfig* candidate = edit.ready() ? edit.candidate() : nullptr;
+    if (!candidate || idx >= candidate->sensorCount()) return false;
+    if (!candidate->sensors[idx].params.set(key, value)) return false;
+    char error[160] = {};
+    return edit.commit(*candidate, error, sizeof(error)) == SensorConfigEdit::Result::Applied;
+  }
+
+  static void saveNumberEntry_() {
+    if (LoggingManager::configurationLocked()) {
+      UI::toastModal("Stop logging first", 2000, 1);
+      deferUiFor(2000);
+      return;
+    }
+    const bool pot = (s_numKind == NumKind::PotLength);
+    const char* key = pot ? "sensor_full_travel_mm" : "installed_range";
+    if (!saveSensorSetting_(s_numSensor, key, s_numValue)) {
+      UI::toastModal("Save failed", 2000, 1);
+      deferUiFor(2000);
+      return;
+    }
+    UI::toastModal("Saved", 1500, 1);
+    deferUiFor(1500);
+    // The sensors are being rebuilt with the new value (a profile configuration
+    // finishes that over the next few loop passes), so go back to the list
+    // rather than reopening a calibration on the detail screen straight away.
+    guardEnterRight();
+    backToList_();
+  }
+
+  static void drawBikeSensors_() {
+    if (!SensorManager::endTemporaryCalibration()) {UI::toastModal("Calibration cleanup pending",1500,1);return;}
+    if ((long)(s_deferUiUntilMs - millis()) > 0) return;  // toast visible, skip repaint
+    UI::clear(UI::TARGET_OLED);
+    UI::oledText(0, 0, "Bike setup");
+    buildBikeList_();
+    if (s_bikeCount == 0) {
+      UI::oledText(0, 12, "No suspension");
+      UI::oledText(0, 22, "sensors");
+      DisplayManager::present();
+      return;
+    }
+    ensureSelectionVisible_(s_bikeSel, s_bikeTop, s_bikeCount, CAL_SENSOR_VISIBLE_ROWS);
+    for (uint8_t row = 0; row < CAL_SENSOR_VISIBLE_ROWS; ++row) {
+      const uint8_t i = (uint8_t)(s_bikeTop + row);
+      if (i >= s_bikeCount) break;
+      String line = (i == s_bikeSel) ? "> " : "  ";
+      line += bikeSensorLabel_(s_bikeList[i]);
+      UI::oledText(0, 12 + row * 10, clip21_(line));
+    }
+    if (s_bikeTop > 0) UI::oledText(118, 0, "^");
+    if ((uint8_t)(s_bikeTop + CAL_SENSOR_VISIBLE_ROWS) < s_bikeCount) UI::oledText(118, 54, "v");
+    DisplayManager::present();
+  }
+
+  static void drawPotLengthPicker_() {
+    if ((long)(s_deferUiUntilMs - millis()) > 0) return;  // toast visible, skip repaint
+    UI::clear(UI::TARGET_OLED);
+    char title[24];
+    if (s_potSaved > 0.0f) snprintf(title, sizeof(title), "Pot length (now %d)", (int)roundf(s_potSaved));
+    else                   snprintf(title, sizeof(title), "Pot length");
+    UI::oledText(0, 0, title);
+    ensureSelectionVisible_(s_potSel, s_potTop, MenuNumber::kPotLengthCount, POT_VISIBLE_ROWS);
+    for (uint8_t row = 0; row < POT_VISIBLE_ROWS; ++row) {
+      const uint8_t i = (uint8_t)(s_potTop + row);
+      if (i >= MenuNumber::kPotLengthCount) break;
+      String line = (i == s_potSel) ? "> " : "  ";
+      line += String((int)MenuNumber::kPotLengthsMm[i]) + " mm";
+      UI::oledText(0, 12 + row * 10, line);
+    }
+    if (s_potTop > 0) UI::oledText(118, 0, "^");
+    if ((uint8_t)(s_potTop + POT_VISIBLE_ROWS) < MenuNumber::kPotLengthCount) UI::oledText(118, 54, "v");
+    DisplayManager::present();
+  }
+
+  static void drawNumberEntry_() {
+    if ((long)(s_deferUiUntilMs - millis()) > 0) return;  // toast visible, skip repaint
+    UI::clear(UI::TARGET_OLED);
+    const bool pot = (s_numKind == NumKind::PotLength);
+    String title;
+    if (pot) {
+      SensorSpec sp;
+      title = String("Pot length: ") + (ConfigManager::getSensorSpec(s_numSensor, sp) ? sp.name : "");
+    } else {
+      const String end = sensorEnd_(SensorManager::getConfiguredSensor(s_numSensor));
+      title = end.equalsIgnoreCase("rear") ? "Shock stroke"
+            : end.equalsIgnoreCase("front") ? "Fork travel" : "Travel";
+    }
+    UI::oledText(0, 0, clip21_(title));
+
+    char value[24];
+    MenuNumber::formatMm(value, sizeof(value), s_numValue, !pot && s_numRear);
+    const int len = (int)strlen(value);
+    UI::oledText(((21 - len) / 2) * 6, 26, value);
+
+    if (pot)               UI::oledText(0, 44, "Up/Down: 1 mm");
+    else if (s_numRear)    UI::oledText(0, 44, "Up/Down: 2.5 mm");
+    else                   UI::oledText(0, 44, "Up/Down 10, Right +5");
+    UI::oledText(0, 54, "Enter save, Left back");
+    DisplayManager::present();
+  }
+
 
 
   // --- Calibration: Sensors list ---
@@ -522,7 +880,7 @@ namespace {
     if(!SensorManager::endTemporaryCalibration()) {UI::toastModal("Calibration cleanup pending",1500,1);return;}
     if ((long)(s_deferUiUntilMs - millis()) > 0) return;  // toast visible, skip repaint
     UI::clear(UI::TARGET_OLED);
-    UI::oledText(0, 0, "Calibration");
+    UI::oledText(0, 0, "Sensor setup");
 
     const uint8_t n = ConfigManager::sensorCount();
     ensureSelectionVisible_(
@@ -533,9 +891,7 @@ namespace {
       if (i >= n) break;
 
       SensorSpec sp; if (!ConfigManager::getSensorSpec(i, sp)) continue;
-      Sensor* s = SensorManager::getConfiguredSensor(i);
-      CalModeMask mask = s ? s->allowedCalMask() : 0;
-      const bool orientation = isCanImu_(i) || (s && s->supportsImuOrientationCalibration());
+      buildRowActions_(i, false);
 
       String line;
       line.reserve(28);
@@ -543,15 +899,12 @@ namespace {
       line += " ";
       line += sp.name;
 
-      if (mask == 0 && !orientation) {
+      if (s_rowActCount == 0) {
         line += " [none]";
-      } else {
-        line += " [";
-        if (mask & CAL_ZERO)  line += "Z";
-        if (mask & CAL_RANGE) line += ((mask & CAL_ZERO) ? "|R" : "R");
-        if (orientation) line += (mask ? "|O" : "O");
-        line += "]";
+      } else if (s_rowActCount == 1 && s_rowAct[0] == RowAct::Orientation) {
+        line += " [orient]";
       }
+      line = clip21_(line);
       const int y = 12 + row * 10;
       UI::oledText(0, y, line);
     }
@@ -654,29 +1007,51 @@ namespace {
     Sensor* s = SensorManager::getConfiguredSensor(idx);
     if (!s) { UI::oledText(0, 0, "No sensor"); DisplayManager::present(); return; }
 
-    String title = String("Cal: ") + sp.name;
-    UI::oledText(0, 0, title);
+    String title;
+    switch (s_calUiPhase) {
+      case CalUiPhase::RangePromptExtended:
+      case CalUiPhase::RangeActive:
+      case CalUiPhase::RangeFinished:
+        title = "Sensor range";
+        break;
+      case CalUiPhase::ZeroPrompt:
+      case CalUiPhase::ZeroDirectionActive:
+      case CalUiPhase::ZeroCaptured:
+        title = String("Set zero: ") + sp.name;
+        break;
+      default:
+        title = s_calFromBike ? bikeSensorLabel_(idx) : (String("Sensor: ") + sp.name);
+        break;
+    }
+    UI::oledText(0, 0, clip21_(title));
 
-    CalModeMask mask = s->allowedCalMask();
-
-    String rows[3];
+    String rows[4];
     uint8_t rowCount = 0;
 
     switch (s_calUiPhase) {
       case CalUiPhase::Idle:
-        if (mask & CAL_ZERO)  rows[rowCount++] = "Zero";
-        if (mask & CAL_RANGE) rows[rowCount++] = "Start RANGE";
-        if (s->supportsImuOrientationCalibration()) rows[rowCount++] = "Set orientation";
-        if (rowCount == 0)    rows[rowCount++] = "No actions";
+        buildRowActions_(idx, s_calFromBike);
+        for (uint8_t a = 0; a < s_rowActCount; ++a) rows[rowCount++] = rowLabel_(s_rowAct[a], idx);
+        if (rowCount == 0)    rows[rowCount++] = "Nothing to set";
+        break;
+
+      case CalUiPhase::RangePromptExtended:
+        rows[rowCount++] = "Capture extended";
+        rows[rowCount++] = "Cancel";
         break;
 
       case CalUiPhase::RangeActive:
-        rows[rowCount++] = "Finish RANGE";
+        rows[rowCount++] = "Capture compressed";
+        rows[rowCount++] = "Cancel";
+        break;
+
+      case CalUiPhase::ZeroPrompt:
+        rows[rowCount++] = "Capture zero";
         rows[rowCount++] = "Cancel";
         break;
 
       case CalUiPhase::ZeroDirectionActive:
-        rows[rowCount++] = "Capture +move";
+        rows[rowCount++] = "Compress, capture";
         rows[rowCount++] = "Cancel";
         break;
 
@@ -721,8 +1096,35 @@ namespace {
       UI::oledText(0, y, line);
     }
 
+    // Prompt lines under the rows
+    switch (s_calUiPhase) {
+      case CalUiPhase::RangePromptExtended: UI::oledText(0, 44, "Hold fully extended"); break;
+      case CalUiPhase::RangeActive:         UI::oledText(0, 44, "Hold fully compressed"); break;
+      case CalUiPhase::ZeroPrompt:
+        UI::oledText(0, 34, "Bike unloaded,");
+        UI::oledText(0, 44, "fully extended");
+        break;
+      case CalUiPhase::ZeroDirectionActive: UI::oledText(0, 44, "Compress the bike"); break;
+      case CalUiPhase::RangeFinished: {
+        char l1[24], l2[24];
+        snprintf(l1, sizeof(l1), "Extended   %5ld", (long)s_rangeCap.start);
+        snprintf(l2, sizeof(l2), "Compressed %5ld", (long)s_rangeCap.finish);
+        UI::oledText(0, 44, l1);
+        UI::oledText(0, 54, l2);
+        break;
+      }
+      case CalUiPhase::ZeroCaptured: {
+        char l1[24];
+        snprintf(l1, sizeof(l1), "Zero count: %ld", (long)s_zeroCapturedCounts);
+        UI::oledText(0, 44, l1);
+        break;
+      }
+      default: break;
+    }
     // Live counts while waiting for the next calibration capture
-    if ((s_calUiPhase == CalUiPhase::RangeActive ||
+    if ((s_calUiPhase == CalUiPhase::RangePromptExtended ||
+         s_calUiPhase == CalUiPhase::RangeActive ||
+         s_calUiPhase == CalUiPhase::ZeroPrompt ||
          s_calUiPhase == CalUiPhase::ZeroDirectionActive) &&
         s->hasRawCounts()) {
       String hint = String("counts: ") + s->currentRawCounts();
@@ -1101,6 +1503,9 @@ namespace {
       case State::UploadStatus: drawUploadStatus_(); break;
       case State::CalibSensors: drawCalibSensors_(); break;
       case State::CalibDetail:  drawCalibDetail_();  break;
+      case State::BikeSensors:  drawBikeSensors_();  break;
+      case State::PotLengthPicker: drawPotLengthPicker_(); break;
+      case State::NumberEntry:  drawNumberEntry_();  break;
       case State::SagHelper:    drawSagHelper_();    break;
       case State::Health:       drawHealth_();       break;
       case State::About:        drawAbout_();        break;
@@ -1151,6 +1556,21 @@ namespace {
 
       case State::CalibSensors:
         {char error[128];if(!SensorManager::beginTemporaryCalibration(s_calSel,error,sizeof error)) {UI::toastModal(error,2000,1);return true;}}
+        s_calFromBike = false;
+        s_calOptSel  = 0;
+        s_calUiPhase = CalUiPhase::Idle;
+        s_state      = State::CalibDetail;
+        s_swallowEnterRelease = true;
+        guardEnterRight();
+        drawCalibDetail_();
+        return true;
+
+      case State::BikeSensors:
+        buildBikeList_();
+        if (s_bikeCount == 0) return true;
+        s_calSel = s_bikeList[s_bikeSel];
+        {char error[128];if(!SensorManager::beginTemporaryCalibration(s_calSel,error,sizeof error)) {UI::toastModal(error,2000,1);return true;}}
+        s_calFromBike = true;
         s_calOptSel  = 0;
         s_calUiPhase = CalUiPhase::Idle;
         s_state      = State::CalibDetail;
@@ -1166,21 +1586,79 @@ namespace {
         }
         Sensor* s = SensorManager::getConfiguredSensor(s_calSel);
         if (!s) {
-          s_state = State::CalibSensors;
-          s_calUiPhase = CalUiPhase::Idle;
-          drawCalibSensors_();
+          backToList_();
           return true;
         }
 
         switch (s_calUiPhase) {
           case CalUiPhase::Idle: {
-            CalModeMask mask = s->allowedCalMask();
-            const bool zeroAllowed  = (mask & CAL_ZERO);
-            const bool rangeAllowed = (mask & CAL_RANGE);
+            buildRowActions_(s_calSel, s_calFromBike);
+            const RowAct act = (s_calOptSel < s_rowActCount) ? s_rowAct[s_calOptSel] : RowAct::None;
+            switch (act) {
+              case RowAct::Zero:
+                s_calUiPhase = CalUiPhase::ZeroPrompt;
+                s_calOptSel  = 0;
+                s_swallowEnterRelease = true;
+                guardEnterRight();
+                drawCalibDetail_();
+                return true;
 
-            if (s_calOptSel == 0 && zeroAllowed) {
+              case RowAct::Range:
+                s_calUiPhase = CalUiPhase::RangePromptExtended;
+                s_calOptSel  = 0;
+                s_swallowEnterRelease = true;
+                guardEnterRight();
+                drawCalibDetail_();
+                return true;
+
+              case RowAct::PotLength:
+                enterPotLengthPicker_();
+                return true;
+
+              case RowAct::Travel:
+                enterTravelEntry_();
+                return true;
+
+              case RowAct::Orientation:
+                s_calUiPhase = CalUiPhase::OrientationPlane;
+                s_calOptSel = 0;
+                drawCalibDetail_();
+                return true;
+
+              default:
+                return true;
+            }
+          }
+
+          case CalUiPhase::RangePromptExtended:
+            if (s_calOptSel == 0) {
+              if (s->beginCalibration(CalMode::RANGE)) {
+                s_rangeCap.reset();
+                if(!s_rangeCap.captureStart(s,100)) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
+                s->updateCalibration(s_rangeCap.start);
+                showCalibrationCaptureToast_("Extended captured", s_rangeCap.start);
+                deferUiFor(2000);
+                s_calUiPhase = CalUiPhase::RangeActive;
+                s_lastRangeTrackMs = 0;
+                s_calOptSel  = 0;
+                s_swallowEnterRelease = true;
+                guardEnterRight();
+                drawCalibDetail_();
+              } else {
+                UI::toastModal("Range failed", 2000, 1);
+                deferUiFor(2000);
+              }
+            } else {
+              s_calUiPhase = CalUiPhase::Idle;
+              s_calOptSel  = 0;
+              drawCalibDetail_();
+            }
+            return true;
+
+          case CalUiPhase::ZeroPrompt:
+            if (s_calOptSel == 0) {
               if (!s->beginCalibration(CalMode::ZERO)) {
-                UI::toastModal("Zero fail", 2000, 1);
+                UI::toastModal("Zero failed", 2000, 1);
                 deferUiFor(2000);
                 return true;
               }
@@ -1188,59 +1666,29 @@ namespace {
               const int32_t avg = sampleAverageCounts(s, 100);
               if(avg==INT32_MIN) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
               s->updateCalibration(avg);
-              showCalibrationCaptureToast_("Zero", avg);
+              s_zeroCapturedCounts = avg;
+              showCalibrationCaptureToast_("Zero captured", avg);
               deferUiFor(2000);
               const bool needsPositiveMovement = s->calibrationNeedsPositiveMovement(CalMode::ZERO);
               s_calUiPhase = needsPositiveMovement
                                 ? CalUiPhase::ZeroDirectionActive
                                 : CalUiPhase::ZeroCaptured;
-              if (needsPositiveMovement) {
-                s_swallowEnterRelease = true;
-                guardEnterRight();
-              }
+              s_swallowEnterRelease = true;
+              guardEnterRight();
               s_calOptSel  = 0;
               drawCalibDetail_();
-              return true;
-            }
-
-            const bool startRangeSelected =
-              (rangeAllowed && ((zeroAllowed && s_calOptSel == 1) || (!zeroAllowed && s_calOptSel == 0)));
-            if (startRangeSelected) {
-              if (s->beginCalibration(CalMode::RANGE)) {
-                s_rangeCap.reset();
-                if(!s_rangeCap.captureStart(s,100)) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
-                s->updateCalibration(s_rangeCap.start);
-                showCalibrationCaptureToast_("Range start", s_rangeCap.start);
-                deferUiFor(2000);
-                s_calUiPhase = CalUiPhase::RangeActive;
-                s_lastRangeTrackMs = 0;
-                s_calOptSel  = 0;
-                drawCalibDetail_();
-              } else {
-                UI::toastModal("Range fail", 2000, 1);
-                deferUiFor(2000);
-              }
-              return true;
-            }
-
-            const uint8_t orientationIndex =
-                static_cast<uint8_t>((zeroAllowed ? 1 : 0) + (rangeAllowed ? 1 : 0));
-            if (s->supportsImuOrientationCalibration() &&
-                s_calOptSel == orientationIndex) {
-              s_calUiPhase = CalUiPhase::OrientationPlane;
-              s_calOptSel = 0;
+            } else {
+              s_calUiPhase = CalUiPhase::Idle;
+              s_calOptSel  = 0;
               drawCalibDetail_();
-              return true;
             }
-
             return true;
-          }
 
           case CalUiPhase::RangeActive:
             if (s_calOptSel == 0) {
               if(!s_rangeCap.captureFinish(s,100)) {UI::toastModal("No valid calibration counts",2000,1);return true;}
               s->updateCalibration(s_rangeCap.finish);
-              showCalibrationCaptureToast_("Range finish", s_rangeCap.finish);
+              showCalibrationCaptureToast_("Compressed captured", s_rangeCap.finish);
               deferUiFor(2000);
               s_calUiPhase = CalUiPhase::RangeFinished;
               s_lastRangeTrackMs = 0;
@@ -1260,7 +1708,7 @@ namespace {
               const int32_t avg = sampleAverageCounts(s, 100);
               if(avg==INT32_MIN) {(void)s->finishCalibration(false);UI::toastModal("No valid calibration counts",2000,1);return true;}
               s->updateCalibration(avg);
-              showCalibrationCaptureToast_("+move", avg);
+              showCalibrationCaptureToast_("Move captured", avg);
               deferUiFor(2000);
               s_calUiPhase = CalUiPhase::ZeroCaptured;
               s_swallowEnterRelease = true;
@@ -1280,11 +1728,8 @@ namespace {
               if (s->finishCalibration(true)) {
                 UI::toastModal("Zero saved", 2000, 1);
                 deferUiFor(2000);
-                s_calUiPhase = CalUiPhase::Idle;
-                s_calOptSel  = 0;
-                s_state      = State::CalibSensors;
                 guardEnterRight();
-                drawCalibSensors_();
+                backToList_();
               } else {
                 UI::toastModal("Save failed", 2000, 1);
                 deferUiFor(2000);
@@ -1303,13 +1748,10 @@ namespace {
               if (s->finishCalibration(true)) {
                 UI::toastModal("Range saved", 2000, 1);
                 deferUiFor(2000);
-                s_calUiPhase = CalUiPhase::Idle;
-                s_calOptSel  = 0;
-                s_state      = State::CalibSensors;
                 guardEnterRight();
-                drawCalibSensors_();
+                backToList_();
               } else {
-                UI::toastModal("Save fail", 2000, 1);
+                UI::toastModal("Save failed", 2000, 1);
                 deferUiFor(2000);
                 drawCalibDetail_();
               }
@@ -2060,33 +2502,25 @@ void MenuSystem::onNav(Dir d, ButtonEvent ev) {
         drawCalibDetail_();return;
       }
       Sensor* s = SensorManager::getConfiguredSensor(s_calSel);
-      if (!s) { s_state = State::CalibSensors; s_calUiPhase = CalUiPhase::Idle; drawCalibSensors_(); return; }
+      if (!s) { backToList_(); return; }
 
       // Navigation across rows depends on the active calibration workflow.
       uint8_t rowCount = 2;
       if (s_calUiPhase == CalUiPhase::Idle) {
-        CalModeMask mask = s->allowedCalMask();
-        rowCount = 0;
-        if (mask & CAL_ZERO)  ++rowCount;
-        if (mask & CAL_RANGE) ++rowCount;
-        if (s->supportsImuOrientationCalibration()) ++rowCount;
-        if (rowCount == 0) rowCount = 1; // "No actions"
+        buildRowActions_(s_calSel, s_calFromBike);
+        rowCount = s_rowActCount ? s_rowActCount : 1;   // "Nothing to set"
       } else if (s_calUiPhase == CalUiPhase::OrientationPlane) {
         rowCount = 3;
       }
 
       if (d == Dir::Left) {
-        s_lastRangeTrackMs = 0;
         if (s_calUiPhase == CalUiPhase::RangeActive ||
             s_calUiPhase == CalUiPhase::ZeroDirectionActive ||
             s_calUiPhase == CalUiPhase::ZeroCaptured ||
             s_calUiPhase == CalUiPhase::RangeFinished) {
           s->finishCalibration(false);
         }
-        s_orientationPending = ImuOrientationCalibration{};
-        s_calUiPhase = CalUiPhase::Idle;   // reset when backing out
-        s_state      = State::CalibSensors;
-        drawCalibSensors_();
+        backToList_();   // resets the phase and returns to the list it came from
         return;
       }
       if (d == Dir::Up)   { if (s_calOptSel > 0) --s_calOptSel; drawCalibDetail_(); return; }
@@ -2097,6 +2531,91 @@ void MenuSystem::onNav(Dir d, ButtonEvent ev) {
         if (activateCurrentSelection_()) return;
       }
       break;
+    }
+
+    case State::BikeSensors: {
+      buildBikeList_();
+      const uint8_t n = s_bikeCount;
+      if (n == 0) { if (d == Dir::Left) { s_state = State::Main; redraw_(); } return; }
+
+      if (d == Dir::Up)    { s_bikeSel = (uint8_t)((s_bikeSel + n - 1) % n); drawBikeSensors_(); return; }
+      if (d == Dir::Down)  { s_bikeSel = (uint8_t)((s_bikeSel + 1) % n);     drawBikeSensors_(); return; }
+      if (d == Dir::Left)  { s_state = State::Main; drawMain_(); return; }
+      if ((d == Dir::Enter || d == Dir::Right) && ev == BUTTON_PRESSED) {
+        if (activateCurrentSelection_()) return;
+      }
+      break;
+    }
+
+    // Pot length list and the number screen run with no temporary calibration
+    // open (closed on the way in); going back to the detail screen opens it again.
+    case State::PotLengthPicker: {
+      if (d == Dir::Up && ev != BUTTON_RELEASED) {
+        if (s_potSel > 0) --s_potSel;
+        drawPotLengthPicker_();
+        return;
+      }
+      if (d == Dir::Down && ev != BUTTON_RELEASED) {
+        if (s_potSel + 1 < MenuNumber::kPotLengthCount) ++s_potSel;
+        drawPotLengthPicker_();
+        return;
+      }
+      if (d == Dir::Left && ev == BUTTON_PRESSED) {
+        reopenCalibDetail_();
+        return;
+      }
+      if ((d == Dir::Enter || d == Dir::Right) && ev == BUTTON_PRESSED) {
+        s_numKind   = NumKind::PotLength;
+        s_numSensor = s_calSel;
+        s_numRear   = false;
+        s_numValue  = (float)MenuNumber::kPotLengthsMm[s_potSel];
+        s_swallowEnterRelease = true;
+        guardEnterRight();
+        s_state = State::NumberEntry;
+        drawNumberEntry_();
+        return;
+      }
+      break;
+    }
+
+    case State::NumberEntry: {
+      const bool pot  = (s_numKind == NumKind::PotLength);
+      const float lo  = pot ? MenuNumber::kPotLengthMinMm : MenuNumber::kTravelMinMm;
+      const float hi  = pot ? MenuNumber::kPotLengthMaxMm : MenuNumber::kTravelMaxMm;
+      const float step = pot ? MenuNumber::kPotLengthFineStepMm : MenuNumber::travelStepMm(s_numRear);
+
+      if (d == Dir::Up && ev != BUTTON_RELEASED) {
+        s_numValue = MenuNumber::stepMm(s_numValue, +step, lo, hi);
+        drawNumberEntry_();
+        return;
+      }
+      if (d == Dir::Down && ev != BUTTON_RELEASED) {
+        s_numValue = MenuNumber::stepMm(s_numValue, -step, lo, hi);
+        drawNumberEntry_();
+        return;
+      }
+      if (d == Dir::Right && ev == BUTTON_PRESSED) {
+        // Fork screen only: Right nudges up by 5 mm. Elsewhere Right does nothing.
+        if (!pot && !s_numRear) {
+          s_numValue = MenuNumber::stepMm(s_numValue, +MenuNumber::kForkNudgeMm, lo, hi);
+          drawNumberEntry_();
+        }
+        return;
+      }
+      if (d == Dir::Left && ev == BUTTON_PRESSED) {
+        if (pot) {
+          s_state = State::PotLengthPicker;
+          drawPotLengthPicker_();
+        } else {
+          reopenCalibDetail_();
+        }
+        return;
+      }
+      if (d == Dir::Enter && ev == BUTTON_PRESSED) {
+        saveNumberEntry_();
+        return;
+      }
+      return;
     }
 
     case State::About:
@@ -2153,6 +2672,19 @@ void MenuSystem::loop() {
   }
 
   tickActiveRangeCalibration_();
+
+  // Capture screens show a live counts line: refresh it about 4 times a second.
+  if (s_state == State::CalibDetail &&
+      (s_calUiPhase == CalUiPhase::RangePromptExtended ||
+       s_calUiPhase == CalUiPhase::RangeActive ||
+       s_calUiPhase == CalUiPhase::ZeroPrompt ||
+       s_calUiPhase == CalUiPhase::ZeroDirectionActive)) {
+    static uint32_t s_nextCalRedrawMs = 0;
+    if ((int32_t)(millis() - s_nextCalRedrawMs) >= 0) {
+      s_nextCalRedrawMs = millis() + 250;
+      drawCalibDetail_();
+    }
+  }
 
   if (s_deferRedraw && (long)(millis() - s_deferUiUntilMs) >= 0) {
     s_deferRedraw = false;
