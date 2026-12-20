@@ -173,7 +173,7 @@ namespace {
   static unsigned long s_lastRangeTrackMs = 0;
   static constexpr uint8_t SAG_MAX_ROWS = 4;
   enum class SagDisplayMode : uint8_t { Raw = 0, Linear, Percent };
-  static SagDisplayMode s_sagMode = SagDisplayMode::Raw;
+  static SagDisplayMode s_sagMode = SagDisplayMode::Percent;
   static bool s_sagFrozen = false;
   static SagDisplayMode s_sagFrozenMode = SagDisplayMode::Raw;
   static uint32_t s_sagFreezeStartMs = 0;
@@ -476,7 +476,7 @@ namespace {
           drawMain_();
           break;
         }
-        s_sagMode = SagDisplayMode::Raw;
+        s_sagMode = SagDisplayMode::Percent;  // open on Sag % every time; Left/Right still cycles
         s_sagFrozen = false;
         s_nextSagRedrawMs = millis() + 1000;
         s_state = State::SagHelper;
