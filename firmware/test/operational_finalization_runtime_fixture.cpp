@@ -34,17 +34,27 @@ namespace AcquisitionControl {
  bool outcome(uint8_t,Outcome&) {return true;}
 }
 namespace RemoteImuRecording {
+ // NODE_STATE
+ bool allNodeStatesAvailable=false;
  struct Completion {
   bool stopConfirmed=false,sourceFinalObserved=false,uncertain=true;
   uint32_t stopRequestedMs=100,stopConfirmedMs=0,drainClosedMs=30000,finalSequence=0;
   uint8_t streamEpoch=0;
  };
- struct Failure {uint32_t observedMs=99;uint8_t cause=3,phase=7,reason=1;uint16_t streamFailureSite=123;};
+ struct Failure {uint32_t observedMs=99;uint8_t cause=3,phase=7,reason=30;uint16_t streamFailureSite=123;FailureNodeState nodeState;};
  bool stopped() {return false;}
  bool configured() {return true;}
  uint32_t discardedTailObjects() {return 4;}
  bool completion(uint8_t,Completion&) {return true;}
- bool failure(uint8_t,Failure&) {return true;}
+ bool failure(uint8_t node,Failure& out) {
+  if(node==3 && !allNodeStatesAvailable) return true; // No confirmed STOP: diagnosis not attempted.
+  auto& state=out.nodeState;state.attempted=true;state.observedMs=12345;
+  if(node==2 && !allNodeStatesAvailable) {state.queryReason=26;return true;}
+  state.available=true;state.reason=node?35:29;state.phase=5;
+  state.nodeBoot=UINT32_MAX;state.flags=UINT32_MAX;state.renewalSequence=UINT32_MAX;
+  state.capturedTick=state.leaseDeadlineTick=state.nodeClockEpoch=state.sensorClockEpoch=UINT32_MAX;
+  return true;
+ }
 }
 namespace SensorManager {
  bool describeRuntimeDiagnosticsAt(uint8_t index,SensorRuntimeDiagnostics& out) {
@@ -61,6 +71,7 @@ namespace RecordingReadiness {
  const Observation& session() {return declared;}
  const char* reason(const Observation& value) {return RecordingAdmission::blockerText(value.decision.blocker);}
 }
+// FAILURE_JSON
 // PRODUCTION
 int main() {
  RecordingReadiness::declared.decision.requested=3;
@@ -83,6 +94,14 @@ int main() {
  assert(summary["recording_membership"]["resources_reserved"]==true);
  assert(summary["recording_membership"]["qualified"]==false);
  assert(summary["remote_failures"].size()==4);
+ assert(summary["remote_failures"][0]["reason"]==30);
+ assert(summary["remote_failures"][0]["node_state"]["reason"]==29);
+ assert(summary["remote_failures"][1]["node_state"]["reason"]==35);
+ assert(summary["remote_failures"][1]["node_state"]["renewal_sequence"]==UINT32_MAX);
+ assert(summary["remote_failures"][2]["node_state"]["available"]==false);
+ assert(summary["remote_failures"][2]["node_state"]["query_reason"]==26);
+ assert(summary["remote_failures"][2]["node_state"]["reason"].isNull());
+ assert(summary["remote_failures"][3]["node_state"]["attempted"]==false);
  assert(summary["remote_tail_windows"].size()==4);
  assert(summary["remote_tail_status"]=="incomplete");
  assert(summary["streams"][0]["producer_drop_count"]==3);
@@ -99,6 +118,15 @@ int main() {
  assert(summary["adc_source_failures"][0]["adc_index"]==0);
  assert(summary["adc_source_failures"][0]["first_timeout_tick_us"]==12345);
  assert(summary["adc_source_failures"][0]["channel_mask"]==5);
+ // Four simultaneous diagnosed failures with the 12-stream ride layout plus
+ // system stream still fit an 8 KiB workspace. Only one stream is GPS.
+ RemoteImuRecording::allNodeStatesAvailable=true;
+ s_bdqV2DescriptorCount=13;
+ for(unsigned i=2;i<13;++i) std::strcpy(s_bdqV2Descriptors[i].sensorId,"remote");
+ const auto diagnosedBytes=buildOperationalSummary_(info);assert(diagnosedBytes);
+ assert(!deserializeJson(summary,workspace,diagnosedBytes));
+ assert(summary["streams"].size()==13 && summary["remote_failures"].size()==4);
+ for(unsigned i=0;i<4;++i) assert(summary["remote_failures"][i]["node_state"]["available"]==true);
  // The footer cannot overwrite data still waiting to use this workspace.
  s_bdqV2Writer.pending=true;assert(!buildOperationalSummary_({}));s_bdqV2Writer.pending=false;
  // A reduced/fragmented START allocation fails honestly, without partial JSON.

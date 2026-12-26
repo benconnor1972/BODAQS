@@ -2026,6 +2026,23 @@ static void appendBdqV2MeasurementFailures_(JsonDocument& document) {
   }
 }
 
+static void appendFailureNodeState_(JsonObject entry,const RemoteImuRecording::FailureNodeState& state) {
+  auto output=entry["node_state"].to<JsonObject>();
+  output["attempted"]=state.attempted;
+  output["available"]=state.available;
+  if(!state.attempted) return;
+  output["observed_ms"]=state.observedMs;
+  output["query_reason"]=state.queryReason;
+  if(!state.available) return;
+  output["phase"]=state.phase;output["reason"]=state.reason;
+  output["node_boot"]=state.nodeBoot;output["flags"]=state.flags;
+  output["renewal_sequence"]=state.renewalSequence;
+  output["captured_tick"]=state.capturedTick;
+  output["lease_deadline_tick"]=state.leaseDeadlineTick;
+  output["node_clock_epoch"]=state.nodeClockEpoch;
+  output["sensor_clock_epoch"]=state.sensorClockEpoch;
+}
+
 static void appendSharedMetadataRetirements_(JsonDocument& document) {
   JsonArray entries=document["remote_shared_metadata_retirements"].to<JsonArray>();
   for(uint8_t node=0;node<4;++node) {
@@ -2236,6 +2253,7 @@ static String buildBdqV2FinalSummary_(const BdqLogEndInfo& endInfo) {
     entry["objects_received"]=failure.objectsReceived;entry["transfer_errors"]=failure.transferErrors;
     entry["transfer_error_mask"]=failure.transferErrorMask;
     entry["stream_failure_site"]=failure.streamFailureSite;
+    appendFailureNodeState_(entry,failure.nodeState);
       auto timing=entry["transport_timing"].to<JsonObject>();
       timing["available"]=failure.timingAvailable;
       const auto& t=failure.timing;
@@ -3131,7 +3149,6 @@ static size_t buildOperationalSummary_(const BdqLogEndInfo& endInfo) {
   document["remote_tail_objects_discarded"] = RemoteImuRecording::discardedTailObjects();
   document["remote_tail_discard_count_scope"] = "known_local_unaccepted_objects_only";
   auto windows = document["remote_tail_windows"].to<JsonArray>();
-  auto failures = document["remote_failures"].to<JsonArray>();
   bool boundaries = true, discarded = false;
   unsigned completions = 0, expected = 0;
   for (uint16_t i = 0; i < s_bdqV2DescriptorCount; ++i) {
@@ -3159,13 +3176,6 @@ static size_t buildOperationalSummary_(const BdqLogEndInfo& endInfo) {
     }
     AcquisitionControl::Outcome outcome;
     if (AcquisitionControl::outcome(node, outcome)) discarded |= outcome.sampleTailDiscarded;
-    RemoteImuRecording::Failure failure;
-    if (RemoteImuRecording::failure(node, failure)) {
-      auto entry = failures.add<JsonObject>();
-      entry["node"] = node; entry["observed_ms"] = failure.observedMs;
-      entry["cause"] = failure.cause; entry["phase"] = failure.phase;
-      entry["reason"] = failure.reason; entry["stream_failure_site"] = failure.streamFailureSite;
-    }
   }
   document["remote_sample_tail_discarded"] = discarded;
   document["remote_tail_status"] = !RemoteImuRecording::configured() ? "not_participating" : discarded ? "incomplete" :
@@ -3173,7 +3183,28 @@ static size_t buildOperationalSummary_(const BdqLogEndInfo& endInfo) {
   if (!append() || length < 2) return 0;
   // Replace only the final object terminator, then append small stream objects.
   --length;
-  const char streams[] = ",\"streams\":[";
+  // Failure snapshots are serialized separately so four failed nodes fit the
+  // existing bounded JSON allocator without enlarging its peak allocation.
+  auto appendText=[&](const char* value) {
+    const size_t bytes=strlen(value);
+    if(bytes>=s_bdqV2WorkspaceBytes-length) return false;
+    memcpy(s_bdqV2Workspace+length,value,bytes);length+=bytes;return true;
+  };
+  if(!appendText(",\"remote_failures\":[")) return 0;
+  bool firstFailure=true;
+  for(uint8_t node=0;node<4;++node) {
+    RemoteImuRecording::Failure failure;
+    if(!RemoteImuRecording::failure(node,failure)) continue;
+    if(!firstFailure && !appendText(",")) return 0;
+    firstFailure=false;document.clear();
+    auto entry=document.to<JsonObject>();
+    entry["node"]=node;entry["observed_ms"]=failure.observedMs;
+    entry["cause"]=failure.cause;entry["phase"]=failure.phase;
+    entry["reason"]=failure.reason;entry["stream_failure_site"]=failure.streamFailureSite;
+    appendFailureNodeState_(entry,failure.nodeState);
+    if(!append()) return 0;
+  }
+  const char streams[] = "],\"streams\":[";
   if (sizeof(streams) >= s_bdqV2WorkspaceBytes - length) return 0;
   memcpy(s_bdqV2Workspace + length, streams, sizeof(streams) - 1);
   length += sizeof(streams) - 1;

@@ -10,6 +10,8 @@ static bool loseIdleNodeZero=false;
 static bool holdCommit=false, commitHeld=false;
 static BodaqsControlRecord heldCommit;
 static bool loseRenewalChallenges=false, loseRenewalResults=false;
+static bool loseFailureSnapshots=false;
+static uint8_t corruptFailureSnapshotField=0;
 static bool loseStopResults=false;
 static unsigned lostStopResults;
 static unsigned lostRenewals=0;
@@ -17,6 +19,7 @@ static uint8_t renewalError=0;
 static bool renewalErrorOnProof=false;
 static BodaqsControlRecord heldRenewal;
 static bool holdControl(uint8_t address,const BodaqsControlRecord& request) {
+ if(loseFailureSnapshots && request.opcode==0x28 && acquisitions[address].stopped) return true;
  if(!address && loseIdleNodeZero) return true;
  if(address) return false;
  if(loseStopResults && request.opcode==0x25) {
@@ -58,6 +61,10 @@ static bool dispatchControl(uint8_t n,const BodaqsControlRecord& request,BodaqsC
    bodaqs_control_acquisition_process(&a,&request,clockMs,&reply) ||
    bodaqs_control_apply_process(&f.apply,&request,clockMs,&reply) ||
    bodaqs_control_node_process(&f.view,&request,&reply);
+ if(corruptFailureSnapshotField && a.stopped && request.opcode==7) {
+  if(!request.page && corruptFailureSnapshotField<3) reply.data[corruptFailureSnapshotField==1?16:8]^=1;
+  if(request.page==1 && corruptFailureSnapshotField==3) reply.data[0]^=1;
+ }
  return handled;
 }
 static void controlSteps(unsigned duration) {

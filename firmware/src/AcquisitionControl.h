@@ -50,6 +50,8 @@ struct Request {
   Action action = Action::Snapshot;
   uint8_t node = 0, reason = 0;
   uint64_t recording = 0, revision = 0, epoch = 0;
+  // Post-STOP failure observation only; entire read has a two-second budget.
+  bool failureDiagnostic = false;
 };
 struct Outcome {
   uint32_t serial = 0;

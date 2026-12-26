@@ -114,6 +114,8 @@ static void captureFlowLog(const char* tag,const char*,...) {if(!std::strcmp(tag
             subprocess.run([str(exe), "readiness"], check=True)
             subprocess.run([str(exe), "readiness-failing"], check=True)
             return
+        terminal_scenarios=("terminal-diagnostic-lease", "terminal-diagnostic-clock", "terminal-diagnostic-unavailable",
+                            "terminal-diagnostic-mismatch-1", "terminal-diagnostic-mismatch-2", "terminal-diagnostic-mismatch-3")
         subprocess.run([str(exe)], check=True)
         subprocess.run([str(exe), "wide-master-boot"], check=True)
         if args.multi_node:
@@ -129,6 +131,8 @@ static void captureFlowLog(const char* tag,const char*,...) {if(!std::strcmp(tag
             subprocess.run([str(exe), "flow-cancel-scope"], check=True)
         subprocess.run([str(exe), "shared-integrity"], check=True)
         subprocess.run([str(exe), "start-clock-boundary"], check=True)
+        for scenario in terminal_scenarios:
+            subprocess.run([str(exe), scenario], check=True)
         subprocess.run([str(exe), "lost-control-ack"], check=True)
         subprocess.run([str(exe), "rx-overrun"], check=True)
         subprocess.run([str(exe), "rx-overrun-odd"], check=True)

@@ -1,0 +1,21 @@
+# ADC candidates advanced for pots and AS5600 analog encoders
+
+**Superseded for the current design aim by the [simplified r3 proposals](ADC_Simplified_Design_2026-12-12.md).** The user does not require better practical accuracy than the existing ADS1220 subsystem. The r2 circuits below remain as the earlier, more elaborate comparison baseline.
+
+2026-12-12. This revision advances the two preferred reference arrangements from the [reference/excitation comparison](ADC_Reference_Excitation_Comparison_2026-12-12.md): **ADS8588S S2** and **ADS131M08 M1**. It replaces that document's provisional light-load driver and bench-test plan for this design study. The user will not bench-test; the selected assumptions cover any eight-channel mixture of 5 kΩ pots, 10 kΩ pots and directly powered AS5600 analog outputs over cables shorter than 20 cm.
+
+| Deliverable | ADS8588S S2 | ADS131M08 M1 |
+| --- | --- | --- |
+| KiCad project | [Open project](../../hardware/local-acquisition-candidates-r2/ads8588s_sensor_cases/Candidate.kicad_pro) | [Open project](../../hardware/local-acquisition-candidates-r2/ads131m08_sensor_cases/Candidate.kicad_pro) |
+| Readable schematic | [PDF](../../hardware/local-acquisition-candidates-r2/ads8588s_sensor_cases/Candidate.pdf) | [PDF](../../hardware/local-acquisition-candidates-r2/ads131m08_sensor_cases/Candidate.pdf) |
+| Parametric component list | [BOM](../../hardware/local-acquisition-candidates-r2/ads8588s_sensor_cases/BOM.csv) | [BOM](../../hardware/local-acquisition-candidates-r2/ads131m08_sensor_cases/BOM.csv) |
+
+Both use **3.3 V sensor excitation, a 100 mA continuous sensor-bank budget and buffered inputs**. Eight 5 kΩ pots draw about 5.3 mA; eight AS5600s can draw 52 mA before output loads. Directly powering the encoders at 3.3 V gives supply margin above their 3.0 V minimum. Regulated breakout modules are not automatically compatible with reference-tracking excitation; their actual power circuit matters. [AS5600 manufacturer datasheet](https://www.infineon.com/assets/row/public/documents/30/49/infineon-as5600-datasheet-en.pdf).
+
+S2 keeps the ADC's stable internal reference and derives sensor excitation from it using an OPA333 and an LT3042 current-supplying regulator. M1 derives its external reference from the sensor supply and uses input attenuation plus a second buffer per channel. Both acquire all eight channels simultaneously; neither makes the acquisition MCU switch an analog multiplexer.
+
+**Cost now favours M1 more strongly.** The priced subset of ADC, input-buffer ICs, shared acquisition MCU and S2's reference-controlled power pair totals approximately **$18.74 for S2 versus $11.10 for M1**. These are indicative USD subtotals, not complete BOM prices: M1's reference amplifier and both candidates' remaining power components, passives, connectors and assembly must still be added. S2's encoder-capable reference/excitation driver is roughly $6–8 including support parts, replacing the earlier $1–3 light-load reserve. Historical supplier prices and the differing sourcing bases are recorded in the [full design notes](../../hardware/local-acquisition-candidates-r2/DESIGN_NOTES.md).
+
+My preference for these sensor cases is **M1 when cost leads**, retaining S2 for its simpler ADC-facing inputs, broader converter input range and straightforward conversion control. Neither proposal is claimed to achieve 0.1% system accuracy. In particular, a numerical external-reference loading bound remains unresolved for M1; cable ground drops and encoder internal filtering also remain real limits. The detailed notes distinguish the calculations from the unqualified properties.
+
+The two projects each pass KiCad ERC with zero reported violations. Netlist/pin audits, footprint pad-number checks and hashes confirming the six original A8 schematics are unchanged are recorded in [validation_report.json](../../hardware/local-acquisition-candidates-r2/validation/validation_report.json). These are **analog-stage proposals**, with a connector boundary to the separate MSPM0G3518 design. PCB layout, complete MCU integration, exact passive sourcing and hardware qualification remain outside this deliverable; existing logger documents and firmware were not changed.

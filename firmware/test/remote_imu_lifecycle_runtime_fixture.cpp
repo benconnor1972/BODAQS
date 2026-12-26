@@ -376,6 +376,57 @@ int main(int argc,char** argv) {
     puts("full-width master boot identity remains valid; upper-half reboot detected: PASS");
     return 0;
   }
+  if(argc>1 && !std::strncmp(argv[1],"terminal-diagnostic-",20)) {
+    const bool unavailable=!std::strcmp(argv[1],"terminal-diagnostic-unavailable");
+    const bool mismatch=!std::strncmp(argv[1],"terminal-diagnostic-mismatch-",29);
+    const uint8_t original=!std::strcmp(argv[1],"terminal-diagnostic-clock")?35:29;
+    // Fault the real node state, but let the protected renewal report the later
+    // generic terminal rejection before the optional health observation runs.
+    AcquisitionControl::Request snapshot; snapshot.node=0;
+    snapshot.action=AcquisitionControl::Action::Snapshot;
+    snapshot.recording=acquisitions[0].recording;
+    assert(AcquisitionControl::enqueue(snapshot));recordingSteps(800);
+    bodaqs_control_acquisition_exclude(&acquisitions[0],original);
+    renewalError=30;
+    for(unsigned i=0;i<2000 && !RemoteImuRecording::failed();++i) recordingSteps(1);
+    RemoteImuRecording::Failure failure;
+    assert(RemoteImuRecording::failure(0,failure) && failure.reason==30);
+    renewalError=0;
+    const uint32_t failedAt=clockMs;
+    RemoteImuRecording::stop();
+    if(mismatch) corruptFailureSnapshotField=uint8_t(std::atoi(argv[1]+29));
+    // Lose only post-STOP observation replies; protected cleanup still works.
+    loseFailureSnapshots=unavailable;
+    for(unsigned i=0;i<30000 && !RemoteImuRecording::stopped();++i) {
+      if(uint32_t(clockMs-failedAt)>=4500) {loseFailureSnapshots=false;corruptFailureSnapshotField=0;}
+      recordingSteps(1);
+    }
+    assert(RemoteImuRecording::stopped() && !AcquisitionControl::active());
+    assert(RemoteImuRecording::failure(0,failure) && failure.reason==30);
+    RemoteImuRecording::Completion completion;assert(RemoteImuRecording::completion(0,completion));
+    if(BODAQS_MEASUREMENT_VERSION==1) assert(completion.stopConfirmed);
+    assert(failure.nodeState.attempted==completion.stopConfirmed);
+    assert(failure.nodeState.available==(completion.stopConfirmed && !(unavailable || mismatch)));
+    if(failure.nodeState.available) {
+      assert(failure.nodeState.reason==original && failure.nodeState.phase==5);
+      assert(failure.nodeState.nodeBoot==node.view.boot_id);
+      assert(!(failure.nodeState.flags&1u) && (failure.nodeState.flags&64u));
+      assert(failure.nodeState.renewalSequence>0);
+    } else if(completion.stopConfirmed) assert(failure.nodeState.queryReason==(mismatch?1:26));
+    assert(uint32_t(clockMs-failedAt)<20000); // Includes the uncertain-STOP cleanup bound.
+    assert(!acquisitions[0].recording && !acquisitions[0].lease_valid);
+    corruptFailureSnapshotField=0;
+    simulatedStorage.clear();RemoteImuRecording::release();CanMasterManager::endRecordingHandoff();
+    advance(8000);CanMasterManager::beginRecordingHandoff();advance(4000);
+    assert(RemoteImuRecording::configure(config));assert(RemoteImuRecording::resourcesReady());
+    recordingSteps(3000);
+    assert(!RemoteImuRecording::failed() && !RemoteImuRecording::failure(0,failure));
+    RemoteImuRecording::stop();
+    for(unsigned i=0;i<30000 && !RemoteImuRecording::stopped();++i) recordingSteps(1);
+    assert(RemoteImuRecording::stopped());
+    assert(!RemoteImuRecording::failure(0,failure));
+    puts("terminal reason retained independently of code 30; bounded cleanup: PASS");return 0;
+  }
 #if defined(BODAQS_MEASUREMENT_REPLY_CAPTURE) && BODAQS_MEASUREMENT_REPLY_CAPTURE
   assert(!RemoteImuRecording::finalRejectedMeasurementReplies()); // Owner is still live.
   uint8_t capturedWire[256];memcpy(capturedWire,preloaded,256);capturedWire[0]='X';

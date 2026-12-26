@@ -8,6 +8,14 @@
 struct LoggerConfig;
 struct BdqV2StreamDescriptor;
 namespace RemoteImuRecording {
+// Best-effort node-issued acquisition state, read after STOP and before release.
+// Its reason supplements (never replaces) the logger's first observed failure.
+struct FailureNodeState {
+  bool attempted=false,available=false;
+  uint8_t phase=0,reason=0,queryReason=0;
+  uint32_t observedMs=0,nodeBoot=0,flags=0,renewalSequence=0;
+  uint32_t capturedTick=0,leaseDeadlineTick=0,nodeClockEpoch=0,sensorClockEpoch=0;
+};
 // First observed failure is retained through cleanup and file finalization.
 // Phase: Idle=0 through Done=12 in the coordinator; action/result use
 // AcquisitionControl enums. Cause: control=1, startup timeout=2, stream=3,
@@ -20,6 +28,7 @@ struct Failure {
   uint32_t objectsReceived=0,transferErrors=0;
   uint32_t transferErrorMask=0;
   uint16_t streamFailureSite=0; // Source line in pinned RemoteImuStream.cpp; zero if not a stream failure.
+  FailureNodeState nodeState;
   bool timingAvailable=false; // Matching scope only; the live first-failure copy is not atomic.
     CanMasterManager::MeasurementTiming timing;
 };

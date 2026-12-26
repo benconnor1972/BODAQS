@@ -43,6 +43,10 @@ std::atomic<bool> fault{false};
 bool stopIntent=false,startIntent=false;
 uint32_t nextCleanupAttempt=0;
 bool cleanupQueued=false;
+bool failureSnapshotPending=false;
+bool failureSnapshotFinished=false;
+bool failureSnapshotLogged=false;
+uint32_t nextFailureSnapshot=0;
 Failure firstFailure;
 // Bit0 closes admission, bit1 marks an active producer callback. The main
 // owner closes without waiting; storage finalization starts only after bit1
@@ -121,8 +125,9 @@ bool consume(uint8_t cls,uint8_t address,uint32_t identity,const uint8_t* p,uint
   }
   return true;
 }
-bool send(AcquisitionControl::Action action) {
+bool send(AcquisitionControl::Action action,bool failureDiagnostic=false) {
   AcquisitionControl::Request q;q.node=node;q.action=action;q.recording=record;q.revision=revision;q.epoch=epoch;
+  q.failureDiagnostic=failureDiagnostic;
   AcquisitionControl::Outcome out;AcquisitionControl::outcome(node,out);serial=out.serial;
   return AcquisitionControl::enqueue(q);
 }
@@ -160,6 +165,8 @@ bool configure(const SensorSpec& chosen,uint64_t sharedRecord,uint64_t sharedCon
   if(!stream.configure(b,uint16_t(34+2*node),uint16_t(35+2*node)) ) {stream.release();fault=true;return true;}
   fault=false;stopIntent=startIntent=false;cleanupQueued=false;phase=Allocated;began=millis();serial=0;
   firstFailure={};
+  failureSnapshotPending=false;
+  failureSnapshotFinished=failureSnapshotLogged=false;nextFailureSnapshot=0;
   for(auto& count:sharedRetirements) count.store(0,std::memory_order_relaxed);
   managementRetirements.store(0,std::memory_order_relaxed);
   stopRequestedMs=stopConfirmedMs=0;stopConfirmed=false;completionFrozen=false;
@@ -240,6 +247,9 @@ void service() {
       if(fresh && retryableStop) cleanupQueued=false;
       if(success && out.action==AcquisitionControl::Action::Stop) {
         stopConfirmed=true;stopConfirmedMs=now;tailBegan=now;phase=Tail;
+        // STOP preserves the node's terminal reason; RELEASE clears it. Read
+        // now, without delaying STOP or extending the existing tail window.
+        nextFailureSnapshot=now;
       } else if(uint32_t(now-stopRequestedMs)>=BODAQS_ACQ_LEASE_MS+5000U) {
         // Bounded file-prefix closure, explicitly not proof of remote expiry.
         fault=true;phase=Tail;
@@ -249,6 +259,42 @@ void service() {
       }
       break;
     case Tail:
+      if(failureSnapshotPending && fresh && out.action==AcquisitionControl::Action::Snapshot &&
+         out.result!=AcquisitionControl::Result::Pending) {
+        auto& state=firstFailure.nodeState;
+        state.observedMs=now;state.queryReason=out.reason;
+        state.available=success && out.snapshotValid;
+        if(state.available) {
+          const auto* snapshot=out.snapshot;
+          state.phase=snapshot[6];state.reason=snapshot[60];
+          state.nodeBoot=BdqV2Format::getU32(snapshot+24);
+          state.flags=BdqV2Format::getU32(snapshot+28);
+          state.leaseDeadlineTick=BdqV2Format::getU32(snapshot+32);
+          state.renewalSequence=BdqV2Format::getU32(snapshot+44);
+          state.capturedTick=BdqV2Format::getU32(snapshot+48);
+          state.nodeClockEpoch=BdqV2Format::getU32(snapshot+52);
+          state.sensorClockEpoch=BdqV2Format::getU32(snapshot+56);
+        }
+        failureSnapshotPending=false;
+        nextFailureSnapshot=now+200;
+        failureSnapshotFinished=state.available || (out.reason!=7 && out.reason!=10 && out.reason!=26);
+      }
+      if(firstFailure.cause && stopConfirmed && !failureSnapshotPending && !failureSnapshotFinished) {
+        if(uint32_t(now-stopConfirmedMs)>=2000) failureSnapshotFinished=true;
+        else if(int32_t(now-nextFailureSnapshot)>=0) {
+          failureSnapshotPending=send(AcquisitionControl::Action::Snapshot,true);
+          firstFailure.nodeState.attempted |= failureSnapshotPending;
+          nextFailureSnapshot=now+200;
+        }
+      }
+      if(failureSnapshotFinished && !failureSnapshotLogged) {
+        [[maybe_unused]] const auto& state=firstFailure.nodeState;
+        LOGW_TAG("REMOTEIMU","failure state node=%u available=%u query_reason=%u node_reason=%u (%s) node_phase=%u renewals=%lu\n",
+          node,state.available,state.queryReason,state.reason,bodaqs_control_reason_key(state.reason),state.phase,
+          static_cast<unsigned long>(state.renewalSequence));
+        // Log once; the retained node state is unchanged through finalization.
+        failureSnapshotLogged=true;
+      }
       // Keep transport/producer queues alive for the complete normal tail
       // interval. The independent storage worker continues writing throughout.
       if(!stopConfirmed || uint32_t(now-tailBegan)>=5000) {

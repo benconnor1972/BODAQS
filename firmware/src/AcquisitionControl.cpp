@@ -59,7 +59,7 @@ struct Exchange {
 };
 enum class Phase : uint8_t {
   Idle = 0, Begin = 1, PreparePages = 2, InitialProof = 3,
-  Commit = 4, SnapshotPages = 5, ReleaseSnapshot = 6
+  Commit = 4, SnapshotPages = 5, ReleaseSnapshot = 6, DiscardSnapshot = 7
 };
 struct Peer {
   Request intent;
@@ -70,6 +70,8 @@ struct Peer {
   uint32_t pendingMutation = 0, nextPoll = 0, waitStarted = 0;
   uint32_t leaseDeadline = 0, proposedDeadline = 0;
   uint32_t proposedWireDeadline = 0;
+  uint32_t snapshotOperation = 0;
+  bool snapshotPinned = false;
   uint64_t transfer = 0, recording = 0;
   uint8_t prepare[112] = {}, snapshot[128] = {}, page = 0;
   Phase phase = Phase::Idle;
@@ -317,7 +319,15 @@ static void beginRequest(uint8_t n,const Request& intent,bool observing=false) {
     bodaqs_control_put_u64(q.record.data+8,intent.epoch);
     bodaqs_control_put_u64(q.record.data+16,intent.revision);
   } else if(intent.action==Action::Stop) q.record.data[8]=intent.reason;
-  if(intent.action==Action::Snapshot) q.record.data_length=8;
+  if(intent.action==Action::Snapshot) {
+    q.record.data_length=8;
+    // A protected fault/STOP may have interrupted an optional health read.
+    // Retire its known immutable snapshot before requesting current state.
+    if(intent.failureDiagnostic && p.snapshotPinned) {
+      q=request(n,8,p.snapshotOperation,p.transfer);
+      p.phase=Phase::DiscardSnapshot;
+    }
+  }
   if(intent.action==Action::Stop) {p.stopRequest=q;p.stopRequestValid=true;}
   if(!send(n,intent.action==Action::Stop?p.protectedLane:p.ordinary,q,intent.action==Action::Stop)) {
     if(intent.action==Action::Stop && uncertainStop(n,7)) return;
@@ -347,6 +357,8 @@ static void accept(uint8_t n,bool protectedLane,const BodaqsControlWrapped& wrap
   auto& p=peers[n];auto& x=protectedLane?p.protectedLane:p.ordinary;
   if(!correlated(x,wrapped)) return;
   const auto q=x.request;const auto& r=wrapped.record;
+  if(p.phase==Phase::DiscardSnapshot && q.record.opcode==8 && r.data_length==24 &&
+     (r.opcode==8 || (r.opcode==BODAQS_CONTROL_ERROR && r.data[1]==10))) p.snapshotPinned=false;
 #if BODAQS_CONTROL_POLL_DIAGNOSTICS
   if(!protectedLane)ControlPollingDiagnostics::event(n,1,uint32_t(millis()-x.started),micros());
 #endif
@@ -411,6 +423,11 @@ static void accept(uint8_t n,bool protectedLane,const BodaqsControlWrapped& wrap
     } else exclude(n,1);
     return;
   }
+  if(p.phase==Phase::DiscardSnapshot) {
+    const auto intent=p.intent;const uint32_t began=p.began;
+    p.phase=Phase::Idle;beginRequest(n,intent);p.began=began;
+    return;
+  }
   if(p.phase==Phase::Begin || p.phase==Phase::PreparePages) {
     p.phase=Phase::PreparePages;
     if(p.page==5) {p.phase=Phase::InitialProof;challenge(n,true);return;}
@@ -424,7 +441,8 @@ static void accept(uint8_t n,bool protectedLane,const BodaqsControlWrapped& wrap
     if(r.data_length!=24 || r.data[0]!=5 || r.data[2]!=1 || r.data[4]!=128 || r.data[5] || !r.transfer) {
       fail(n,Result::Rejected,1);return;
     }
-    p.transfer=r.transfer;p.page=0;p.phase=Phase::SnapshotPages;
+    p.transfer=r.transfer;p.snapshotOperation=q.record.operation;p.snapshotPinned=true;
+    p.page=0;p.phase=Phase::SnapshotPages;
   }
   if(p.phase==Phase::SnapshotPages) {
     if(q.record.opcode==7) {
@@ -439,9 +457,11 @@ static void accept(uint8_t n,bool protectedLane,const BodaqsControlWrapped& wrap
     return;
   }
   if(p.phase==Phase::ReleaseSnapshot) {
+    p.snapshotPinned=false;
     if(!bodaqs_control_descriptor_valid(p.snapshot,128,5,255) ||
        bodaqs_control_get_u32(p.snapshot+24)!=r.node_boot_id ||
-       (p.intent.recording && bodaqs_control_get_u64(p.snapshot+8)!=p.intent.recording)) {
+       (p.intent.recording && bodaqs_control_get_u64(p.snapshot+8)!=p.intent.recording) ||
+       (p.intent.failureDiagnostic && bodaqs_control_get_u64(p.snapshot+16)!=session)) {
       fail(n,Result::Rejected,1);return;
     }
     {Lock lock;memcpy(outcomes[n].snapshot,p.snapshot,128);outcomes[n].snapshotValid=true;
@@ -684,6 +704,7 @@ bool setDataConsumer(DataConsumer consumer,uint8_t mask) {
 bool enqueue(const Request& request) {
   if(request.node>3 || static_cast<unsigned>(request.action)>static_cast<unsigned>(Action::Release)) return false;
   Lock lock;
+  if(request.failureDiagnostic && (request.action!=Action::Snapshot || !outcomes[request.node].terminal)) return false;
   if((outcomes[request.node].excluded || outcomes[request.node].terminal) && (request.action==Action::Prepare || request.action==Action::Start)) return false;
   if(!owned || (exitPending && request.action!=Action::Stop && request.action!=Action::Fence && request.action!=Action::Release && request.action!=Action::Snapshot) || (mailboxes[request.node].pending && request.action!=Action::Stop)) return false;
   mailboxes[request.node].request=request;mailboxes[request.node].pending=true;return true;
@@ -796,6 +817,10 @@ void service() {
   for(uint8_t n=0;n<4;++n) {
     auto& p=peers[n];Request intent;bool have=false;
     if(p.leased && due(now,p.leaseDeadline)) exclude(n,29);
+    // Diagnostic work must fit inside the existing five-second tail window.
+    // Bound the complete multi-page read, not each individual exchange.
+    if(p.intent.failureDiagnostic && (p.ordinary.pending || p.phase!=Phase::Idle) &&
+       uint32_t(now-p.began)>=2000) fail(n,Result::Uncertain,26);
     {Lock lock;if(mailboxes[n].pending && (mailboxes[n].request.action==Action::Stop || (!p.ordinary.pending && p.phase==Phase::Idle && !p.pendingMutation && !transport.controls[0][n].state.complete))) {
       intent=mailboxes[n].request;mailboxes[n].pending=false;have=true;
     }}
